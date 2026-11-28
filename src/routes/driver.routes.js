@@ -49,6 +49,7 @@ async function withCustomers(input) {
     ? await Customer.find({ _id: { $in: ids } }).populate('userId', 'firstName lastName username phone').lean()
     : [];
   const byId = new Map(customers.map((c) => [String(c._id), c.userId]));
+  const ratingById = new Map(customers.map((c) => [String(c._id), c.ratingCount ? { avg: Math.round(c.ratingAvg * 10) / 10, count: c.ratingCount } : null]));
   const out = list.map((o) => {
     if (!o) return o;
     const obj = typeof o.toObject === 'function' ? o.toObject() : o;
@@ -61,6 +62,7 @@ async function withCustomers(input) {
       customerName: (other && other.name) || name,
       customerPhone: (other && other.phone) || u?.phone || '',
       forOther: Boolean(other),
+      customerRating: ratingById.get(String(o.customerId)) || null,
     };
   });
   return single ? out[0] : out;
@@ -93,6 +95,11 @@ async function limits() {
       threshold: Number(st.ratingThreshold ?? 3),
       lowInclusive: st.lowRatingInclusive !== false,
     },
+    // Yeni imkanlar: tətbiq ayara görə göstərir / gizlədir
+    tripPinEnabled: Boolean(st.tripPinEnabled),
+    tipsEnabled: st.tipsEnabled !== false,
+    destinationFilterEnabled: st.destinationFilterEnabled !== false,
+    destinationFilterDailyLimit: Number(st.destinationFilterDailyLimit) || 2,
   };
 }
 
@@ -162,6 +169,58 @@ router.patch('/me/city', async (req, res, next) => {
     const r = await Driver.updateOne({ _id: req.driver._id, cityId: null }, { $set: { cityId: city._id } });
     if (!r.modifiedCount) throw new AppError('CITY_LOCKED', 'Şəhəri dəyişmək üçün ofislə əlaqə saxlayın', 409);
     ok(res, { city: cityService.publicCity(city) });
+  } catch (e) { next(e); }
+});
+
+// ---------------------------------------------------------------- Avadanlıq və "Evə gedirəm"
+
+/** Avadanlıq: { equipment: ['CHILD_SEAT', 'PET'] } — uşaq oturacağı / heyvan qəbul edir. */
+const DRIVER_EQUIPMENT = ['CHILD_SEAT', 'PET']; // models/Driver.js → equipment enum ilə eyni
+router.patch(
+  '/me/equipment',
+  validated(Joi.object({ equipment: Joi.array().items(Joi.string().valid(...DRIVER_EQUIPMENT)).max(5).required() })),
+  async (req, res, next) => {
+    try {
+      const equipment = [...new Set(req.body.equipment)];
+      await Driver.updateOne({ _id: req.driver._id }, { $set: { equipment } });
+      ok(res, { equipment });
+    } catch (e) { next(e); }
+  }
+);
+
+const bakuDay = (d = new Date()) => new Date(d.getTime() + 4 * 3600 * 1000).toISOString().slice(0, 10);
+
+/** "Evə gedirəm": { lat, lng, address } — gündə destinationFilterDailyLimit dəfə. */
+router.put(
+  '/me/destination',
+  validated(Joi.object({
+    lat: Joi.number().min(-90).max(90).required(),
+    lng: Joi.number().min(-180).max(180).required(),
+    address: Joi.string().trim().allow('').max(200),
+  })),
+  async (req, res, next) => {
+    try {
+      const st = await getSettings();
+      if (st.destinationFilterEnabled === false) throw new AppError('DESTINATION_FILTER_DISABLED', 'Bu imkan hazırda bağlıdır', 409);
+      const limit = Number(st.destinationFilterDailyLimit) || 2;
+      const today = bakuDay();
+      const uses = req.driver.destinationFilterUses || {};
+      const used = uses.day === today ? uses.count || 0 : 0;
+      if (used >= limit) throw new AppError('DESTINATION_FILTER_LIMIT', `Bu imkandan gündə ${limit} dəfə istifadə etmək olar`, 429);
+      const destinationFilter = { lat: req.body.lat, lng: req.body.lng, address: req.body.address || '', setAt: new Date() };
+      await Driver.updateOne(
+        { _id: req.driver._id },
+        { $set: { destinationFilter, destinationFilterUses: { day: today, count: used + 1 } } }
+      );
+      ok(res, { destinationFilter, usesLeft: Math.max(0, limit - used - 1) });
+    } catch (e) { next(e); }
+  }
+);
+
+router.delete('/me/destination', async (req, res, next) => {
+  try {
+    await Driver.updateOne({ _id: req.driver._id }, { $set: { destinationFilter: { lat: null, lng: null, address: '', setAt: null } } });
+    ok(res, { destinationFilter: null });
   } catch (e) { next(e); }
 });
 
@@ -971,7 +1030,8 @@ router.post('/orders/:id/arrive', async (req, res, next) => {
 
 router.post('/orders/:id/start', async (req, res, next) => {
   try {
-    ok(res, { order: await withCustomers(await orderService.startTrip({ orderId: req.params.id, driver: req.driver, user: req.user })) });
+    const order = await orderService.startTrip({ orderId: req.params.id, driver: req.driver, user: req.user, pin: req.body && req.body.pin });
+    ok(res, { order: await withCustomers(order) });
   } catch (e) { next(e); }
 });
 
@@ -986,6 +1046,18 @@ router.post('/orders/:id/complete', async (req, res, next) => {
     ok(res, { order: await withCustomers(done) });
   } catch (e) { next(e); }
 });
+
+// Sərnişini qiymətləndir (səfərdən sonra 24 saat ərzində, bir dəfə)
+router.post(
+  '/orders/:id/rate-customer',
+  validated(Joi.object({ score: Joi.number().integer().min(1).max(5).required(), comment: Joi.string().trim().allow('').max(500) })),
+  async (req, res, next) => {
+    try {
+      const rating = await orderService.rateCustomer({ orderId: req.params.id, driver: req.driver, score: req.body.score, comment: req.body.comment });
+      ok(res, { rating: { score: rating.score, comment: rating.comment } }, {}, 201);
+    } catch (e) { next(e); }
+  }
+);
 
 // Səfəri yarıda dayandır: gedilən km qədər ödəniş, sərnişin üçün avtomatik yeni sifariş
 router.post('/orders/:id/stop', async (req, res, next) => {

@@ -124,12 +124,19 @@ function priceFromBands(distanceKm, rule) {
   return (rule.baseFareMinor || 0) + fare;
 }
 
-function applyBounds(amount, rule) {
+function applyBounds(amount, rule, demandMultiplier = 1) {
   let v = amount;
   if (rule.minFareMinor != null) v = Math.max(v, rule.minFareMinor);
   if (rule.maxFareMinor != null) v = Math.min(v, rule.maxFareMinor);
-  const surge = rule.surgeMultiplier || 1;
+  // Tarifin əl ilə çarpanı × avtomatik tələb çarpanı (surge.service)
+  const surge = (rule.surgeMultiplier || 1) * cleanMultiplier(demandMultiplier);
   return Math.round(v * surge);
+}
+
+/** Etibarsız / 1-dən kiçik çarpan qiyməti endirməsin. */
+function cleanMultiplier(m) {
+  const n = Number(m);
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, 5) : 1;
 }
 
 /**
@@ -156,6 +163,7 @@ async function calculateTripPrice({
   stopCount = 0,
   vehicleType = 'basic',
   promoDiscountMinor = 0,
+  demandMultiplier = 1,
 }) {
   const rule = await getActiveRule(vehicleType);
   if (!rule) {
@@ -169,7 +177,8 @@ async function calculateTripPrice({
   const timeFareMinor = Math.round((durationMin || 0) * (rule.perMinuteMinor || 0));
   const stopFareMinor = Math.max(0, stopCount) * (rule.stopFeeMinor || 0);
   const raw = priceFromBands(distanceKm, rule) + timeFareMinor + stopFareMinor;
-  const surged = applyBounds(raw, rule);
+  const demand = cleanMultiplier(demandMultiplier);
+  const surged = applyBounds(raw, rule, demand);
   const discount = Math.min(promoDiscountMinor || 0, surged);
   const finalPriceMinor = roundPrice(Math.max(0, surged - discount));
   return {
@@ -182,7 +191,8 @@ async function calculateTripPrice({
     vehicleType,
     waitingFareMinor: 0,
     discountMinor: discount,
-    surgeMultiplier: rule.surgeMultiplier || 1,
+    surgeMultiplier: Math.round((rule.surgeMultiplier || 1) * demand * 100) / 100,
+    demandMultiplier: demand,
     finalPriceMinor,
     cancellationFeeMinor: rule.cancellationFeeMinor || 0,
   };

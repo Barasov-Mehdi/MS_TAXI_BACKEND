@@ -14,6 +14,7 @@ const realtime = require('../websocket/emitter');
 const adminFeed = require('../websocket/adminFeed');
 const pushService = require('./push.service');
 const feesService = require('./fees.service');
+const surgeService = require('./surge.service');
 
 /** Sürücünün soketlərini sifariş otağından çıxarır (emitter-də funksiya yoxdursa - məs. testlərdə - heç nə etmir). */
 const leaveOrderRoom = (driverId, orderId) => {
@@ -82,7 +83,9 @@ function announceQueuedActivated(driverId, queued) {
 async function recordEarning(order, driverId, commission, session) {
   // Köhnə ləğv haqqı (cancellationDebtMinor) sürücünün qazancı deyil: ilkin sürücüyə ötürülür
   const snap = order.pricingSnapshot || {};
-  const gross = Math.max(0, (snap.finalPriceMinor || 0) - (snap.cancellationDebtMinor || 0));
+  // Bahşiş sürücünündür (komissiyasız): sərnişindən alınan məbləğə və xalis qazanca daxildir
+  const tipMinor = Math.max(0, order.tipMinor || 0);
+  const gross = Math.max(0, (snap.finalPriceMinor || 0) - (snap.cancellationDebtMinor || 0)) + tipMinor;
   const commissionMinor = commission && commission.commissionMinor ? commission.commissionMinor : 0;
   const stops = order.stops || [];
   const last = stops[stops.length - 1] || {};
@@ -101,12 +104,31 @@ async function recordEarning(order, driverId, commission, session) {
         distanceMeters: order.distanceMeters || 0,
         durationMin: order.durationMin || 0,
         paymentMethod: order.paymentMethod || 'CASH',
+        tipMinor,
         pickupAddress: order.pickupAddress || order.pickupLabel || '',
         destinationAddress: last.address || last.label || '',
       },
     },
     { upsert: true, session }
   );
+}
+
+const ORDER_OPTIONS = ['CHILD_SEAT', 'PET', 'LUGGAGE'];
+/** Seçimlərdən avadanlıq tələb edənlər: yalnız həmin avadanlığı olan sürücüyə təklif gedir. */
+const EQUIPMENT_OPTIONS = ['CHILD_SEAT', 'PET'];
+
+function cleanNote(note) {
+  return String(note || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+}
+
+function cleanOptions(options) {
+  if (!Array.isArray(options)) return [];
+  return [...new Set(options.map((o) => String(o || '').toUpperCase()).filter((o) => ORDER_OPTIONS.includes(o)))];
+}
+
+/** 4 rəqəmli səfər PIN-i (0000-9999, kriptoqrafik təsadüfi). */
+function newTripPin() {
+  return String(require('crypto').randomInt(0, 10000)).padStart(4, '0');
 }
 
 /** "Başqası üçün sifariş": ad və nömrə sürücüyə göstərilir. Yanlış/natamam məlumat atılır. */
@@ -130,6 +152,8 @@ async function createOrderUnlocked({
   promoCode,
   paymentMethod,
   passenger,
+  note,
+  options,
   idempotencyKey,
   // Daxili istifadə: bu sürücülərə təklif getməsin (məs. səfəri dayandıran sürücü)
   excludeDriverIds = [],
@@ -179,7 +203,9 @@ async function createOrderUnlocked({
     durationMin: clientDuration,
   });
   // Qiymət həmişə serverdə hesablanır; müştəridən qiymət qəbul edilmir.
-  const tripInput = { distanceMeters, durationMin, stopCount: stopList.length - 1, vehicleType };
+  // Avtomatik tələb çarpanı (ayar söndürülüdürsə 1): qiymət təklifi ilə eyni xanadan, eyni keşdən gəlir.
+  const demandMultiplier = await surgeService.getDemandMultiplier(pickup.lat, pickup.lng).catch(() => 1);
+  const tripInput = { distanceMeters, durationMin, stopCount: stopList.length - 1, vehicleType, demandMultiplier };
 
   const quote = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: 0 });
   let promo = null;
@@ -221,6 +247,10 @@ async function createOrderUnlocked({
         stops: stopList.map((s) => ({ lat: s.lat, lng: s.lng, label: s.label, address: s.address })),
         paymentMethod: paymentMethod || 'CASH',
         passenger: cleanPassenger(passenger),
+        note: cleanNote(note),
+        options: cleanOptions(options),
+        startPin: newTripPin(),
+        requirePin: Boolean(customer.tripPinEnabled) || Boolean((await getSettings()).tripPinEnabled),
         promoCode: promoCode ? String(promoCode).toUpperCase() : null,
         pricingSnapshot: priced,
         collectedFees: pendingFees.map((f) => ({ orderId: f.orderId, driverId: f.driverId, amountMinor: f.amountMinor })),
@@ -465,8 +495,46 @@ async function transitionByDriver({ orderId, driver, user, toStatus, extra = {},
   }
 }
 
-async function startTrip({ orderId, driver, user }) {
+const MAX_PIN_ATTEMPTS = 10;
+
+/**
+ * Səfər PIN-i yoxlanışı (ayar: tripPinEnabled). PIN-siz köhnə sifarişlər (bu funksiyadan əvvəl yaradılan) keçir.
+ * Səhv cəhdlər sayılır: MAX_PIN_ATTEMPTS-dən sonra TRIP_PIN_LOCKED (sürücü ofislə əlaqə saxlayır).
+ */
+async function verifyTripPin(orderId, driver, pin) {
+  const order = await Order.findById(orderId).select('+startPin +pinAttempts driverId status');
+  if (!order) throw new AppError('ORDER_NOT_FOUND', 'Order not found', 404);
+  if (String(order.driverId) !== String(driver._id)) throw new AppError('FORBIDDEN', 'Not your order', 403);
+  if (!order.startPin || order.status === OrderStatus.TRIP_STARTED) return;
+  if ((order.pinAttempts || 0) >= MAX_PIN_ATTEMPTS) {
+    throw new AppError('TRIP_PIN_LOCKED', 'PIN çox dəfə səhv yazılıb. Ofislə əlaqə saxlayın', 423);
+  }
+  const given = String(pin == null ? '' : pin).replace(/\D/g, '');
+  if (!given) throw new AppError('TRIP_PIN_REQUIRED', 'Sərnişindən 4 rəqəmli PIN-i soruşun', 400);
+  if (given !== order.startPin) {
+    await Order.updateOne({ _id: order._id }, { $inc: { pinAttempts: 1 } });
+    throw new AppError('TRIP_PIN_INVALID', 'PIN səhvdir. Sərnişindən yenidən soruşun', 400);
+  }
+}
+
+/**
+ * PIN bu sifarişdə məcburidirmi: sərnişin öz ayarında açıb (order.requirePin) və ya admin hamı üçün açıb.
+ * Köhnə sürücü tətbiqi (PIN sahəsi yoxdur) üçün yoxlanış atlanır — belə sifariş ona normalda təklif olunmur
+ * (matching), yalnız admin əl ilə təyin edəndə bu hal yarana bilər; səfər "ilişib" qalmasın.
+ */
+function pinRequiredFor(order, driver, settings) {
+  if (!order) return false;
+  const required = Boolean(order.requirePin) || Boolean(settings.tripPinEnabled);
+  if (!required) return false;
+  const minCode = Number(settings.pinMinDriverVersionCode) || 0;
+  const code = Number(driver && driver.appVersionCode) || 0;
+  return !(minCode && code && code < minCode);
+}
+
+async function startTrip({ orderId, driver, user, pin }) {
   const settings = await getSettings();
+  const head = await Order.findById(orderId).select('requirePin').lean();
+  if (pinRequiredFor(head, driver, settings)) await verifyTripPin(orderId, driver, pin);
   const now = new Date();
   return transitionByDriver({
     orderId,
@@ -572,8 +640,12 @@ async function completeTrip({ orderId, driver, user, early = null }) {
       orderId: order._id,
       status: order.status,
       finalPriceMinor: (order.pricingSnapshot && order.pricingSnapshot.finalPriceMinor) || 0,
+      tipMinor: order.tipMinor || 0,
       completedAt: order.completedAt,
     };
+    // Arxa planda (səfərin bitməsini ləngitməsin): dəvət mükafatı və "Evə gedirəm" hədəfinə çatma
+    require('./referral.service').rewardAfterTrip(order).catch((e) => console.error('[referral]', e && e.message));
+    clearDestinationIfReached(drv, order).catch(() => {});
     realtime.toOrder(order._id, 'trip_completed', donePayload);
     realtime.toCustomer(order.customerId, 'trip_completed', donePayload);
     realtime.toDriver(driver._id, 'balance_updated', { balanceMinor: drv.walletBalanceMinor });
@@ -708,6 +780,7 @@ async function stopTrip({ orderId, driver, user, reason, latitude, longitude, do
       durationMin: Math.round(elapsedMin),
       stopCount: 0,
       vehicleType: order.vehicleType || 'basic',
+      demandMultiplier: (order.pricingSnapshot && order.pricingSnapshot.demandMultiplier) || 1,
     });
     const debt = (order.pricingSnapshot && order.pricingSnapshot.cancellationDebtMinor) || 0;
     const waiting = (order.pricingSnapshot && order.pricingSnapshot.waitingFareMinor) || 0;
@@ -1004,6 +1077,97 @@ async function rateOrder({ order, customer, score, comment }) {
   }
 }
 
+/** "Evə gedirəm": səfərin təyinatı hədəfə 1 km-dən yaxındırsa filtr avtomatik söndürülür (sürücü evə çatıb). */
+async function clearDestinationIfReached(driver, order) {
+  const f = driver && driver.destinationFilter;
+  if (!f || f.lat == null || f.lng == null) return;
+  const [lng, lat] = (order.destination && order.destination.coordinates) || [];
+  if (lat == null) return;
+  if (haversineMeters(lat, lng, f.lat, f.lng) <= 1000) {
+    await Driver.updateOne({ _id: driver._id }, { $set: { destinationFilter: { lat: null, lng: null, address: '', setAt: null } } });
+    realtime.toDriver(driver._id, 'destination_filter_changed', { destinationFilter: null, reason: 'REACHED' });
+  }
+}
+
+const TIP_STATUSES = new Set([
+  OrderStatus.DRIVER_ASSIGNED,
+  OrderStatus.DRIVER_ON_THE_WAY,
+  OrderStatus.DRIVER_HEADING_TO_CUSTOMER,
+  OrderStatus.DRIVER_ARRIVED,
+  OrderStatus.TRIP_STARTED,
+]);
+
+/**
+ * Bahşiş (nağd): sərnişin səfər bitməzdən əvvəl seçir / dəyişir / ləğv edir (0). Sürücü dərhal görür və
+ * səfərin sonunda məbləğlə birlikdə alır. Komissiya tutulmur (finalPriceMinor-a daxil deyil).
+ */
+async function setTip({ order, amountMinor }) {
+  const settings = await getSettings();
+  if (!settings.tipsEnabled) throw new AppError('TIPS_DISABLED', 'Bahşiş hazırda mövcud deyil', 409);
+  if (!TIP_STATUSES.has(order.status) || !order.driverId) {
+    throw new AppError('TIP_NOT_ALLOWED', 'Bahşişi yalnız səfər bitməzdən əvvəl əlavə etmək olar', 409);
+  }
+  const max = Number(settings.maxTipMinor) || 2000;
+  const amount = Math.round(Number(amountMinor));
+  if (!Number.isFinite(amount) || amount < 0 || amount > max) {
+    throw new AppError('TIP_INVALID', `Bahşiş 0 – ${(max / 100).toFixed(2)} ₼ arasında olmalıdır`, 400);
+  }
+  const updated = await Order.findOneAndUpdate(
+    { _id: order._id, status: { $in: [...TIP_STATUSES] } },
+    { $set: { tipMinor: amount } },
+    { new: true }
+  );
+  if (!updated) throw new AppError('TIP_NOT_ALLOWED', 'Bahşişi yalnız səfər bitməzdən əvvəl əlavə etmək olar', 409);
+  realtime.toDriver(updated.driverId, 'order_tip', { orderId: updated._id, tipMinor: amount });
+  if (amount > 0) pushService.notifyTip(updated.driverId, { orderId: updated._id, tipMinor: amount }).catch(() => {});
+  return updated;
+}
+
+/**
+ * Sürücü sərnişini qiymətləndirir (1-5). Səfər bitəndən sonra 24 saat ərzində, hər səfər üçün bir dəfə.
+ * Sərnişinin orta reytinqi artımlı yenilənir; sürücülər onu növbəti təkliflərdə görür.
+ */
+async function rateCustomer({ orderId, driver, score, comment }) {
+  const order = await Order.findById(orderId);
+  if (!order) throw new AppError('ORDER_NOT_FOUND', 'Order not found', 404);
+  if (String(order.driverId) !== String(driver._id)) throw new AppError('FORBIDDEN', 'Not your order', 403);
+  const done = [OrderStatus.TRIP_COMPLETED, OrderStatus.RATING_PENDING, OrderStatus.COMPLETED];
+  if (!done.includes(order.status)) throw new AppError('RATING_NOT_ALLOWED', 'Yalnız bitmiş səfəri qiymətləndirmək olar', 409);
+  if (order.completedAt && Date.now() - new Date(order.completedAt).getTime() > 24 * 3600 * 1000) {
+    throw new AppError('RATING_EXPIRED', 'Qiymətləndirmə müddəti bitib', 409);
+  }
+  const s = Math.round(Number(score));
+  if (!(s >= 1 && s <= 5)) throw new AppError('VALIDATION_ERROR', 'Bal 1-5 arasında olmalıdır', 400);
+  const { CustomerRating } = require('../models');
+  try {
+    const row = await CustomerRating.create({
+      orderId: order._id,
+      customerId: order.customerId,
+      driverId: driver._id,
+      score: s,
+      comment: String(comment || '').trim().slice(0, 500),
+    });
+    await Customer.updateOne({ _id: order.customerId }, [
+      {
+        $set: {
+          ratingAvg: {
+            $cond: [
+              { $gt: [{ $ifNull: ['$ratingCount', 0] }, 0] },
+              { $divide: [{ $add: [{ $multiply: [{ $ifNull: ['$ratingAvg', s] }, '$ratingCount'] }, s] }, { $add: ['$ratingCount', 1] }] },
+              s,
+            ],
+          },
+          ratingCount: { $add: [{ $ifNull: ['$ratingCount', 0] }, 1] },
+        },
+      },
+    ]);
+    return row;
+  } catch (e) {
+    if (e && e.code === 11000) return CustomerRating.findOne({ orderId: order._id });
+    throw e;
+  }
+}
+
 const NON_REASSIGNABLE = new Set([
   OrderStatus.TRIP_STARTED,
   OrderStatus.TRIP_COMPLETED,
@@ -1112,6 +1276,14 @@ module.exports = {
   traveledMetersOf,
   cancelOrder,
   rateOrder,
+  setTip,
+  rateCustomer,
+  verifyTripPin,
+  pinRequiredFor,
+  cleanNote,
+  cleanOptions,
+  ORDER_OPTIONS,
+  EQUIPMENT_OPTIONS,
   adminReassign,
   activateNextQueued,
   isActive,

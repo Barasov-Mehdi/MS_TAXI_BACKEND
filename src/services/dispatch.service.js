@@ -106,7 +106,20 @@ async function releaseDriverLock(driverId, orderId) {
 /* Sürücüyə gedən təklif                                               */
 /* ------------------------------------------------------------------ */
 
-function buildOfferPayload(order, { distanceToPickupMeters, queued, now }) {
+const EQUIPMENT_OPTIONS = ['CHILD_SEAT', 'PET'];
+
+/** Sərnişinin reytinqi (sürücü təklifdə görür). Xəta olarsa null — təklif gecikməsin. */
+async function customerRatingOf(customerId) {
+  try {
+    const { Customer } = require('../models');
+    const c = await Customer.findById(customerId).select('ratingAvg ratingCount').lean();
+    return c && c.ratingCount ? { avg: Math.round(c.ratingAvg * 10) / 10, count: c.ratingCount } : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function buildOfferPayload(order, { distanceToPickupMeters, queued, now, customerRating = null }) {
   const stopsArr = order.stops || [];
   const lastStop = stopsArr[stopsArr.length - 1] || {};
   const remainingMs = order.offerExpiresAt ? order.offerExpiresAt.getTime() - now.getTime() : 0;
@@ -121,6 +134,11 @@ function buildOfferPayload(order, { distanceToPickupMeters, queued, now }) {
     distanceToPickupMeters,
     priceMinor: order.pricingSnapshot && order.pricingSnapshot.finalPriceMinor,
     paymentMethod: order.paymentMethod,
+    note: order.note || '',
+    options: order.options || [],
+    // Sürücü əvvəlcədən bilsin: "Başlat" üçün sərnişinin PIN-i lazım olacaq
+    requirePin: Boolean(order.requirePin),
+    customerRating,
     queued: Boolean(queued),
     // client geri sayımı offerExpiresAt - serverTime fərqindən aparmalıdır (cihaz saatına güvənmədən)
     offerSeconds: Math.max(1, Math.round(remainingMs / 1000)),
@@ -147,6 +165,7 @@ async function getPendingOfferForDriver(driver) {
     distanceToPickupMeters: Math.round(haversineMeters(dlat, dlng, plat, plng)),
     queued: Boolean(driver.currentOrderId),
     now,
+    customerRating: await customerRatingOf(order.customerId),
   });
 }
 
@@ -191,9 +210,18 @@ async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expe
     // Hər turda əvvəl təzə/dəqiq koordinatlı sürücülər, tapılmasa ehtiyat (relaxed) axtarış: koordinatı 5 dəq-ə qədər
     // köhnə / GPS dəqiqliyi zəif, amma tətbiqi canlı olan sürücü (ekran sönülü, dayanıb). Əvvəl belə sürücü atlanırdı və
     // yeganə onlayn sürücü olsa belə sifariş ona yalnız təzə GPS ölçməsi gələndə (bəzən dəqiqələr sonra) çatırdı.
+    // Sifarişin tələbləri: avadanlıq (uşaq oturacağı / heyvan) və "Evə gedirəm" filtri üçün təyinat
+    const requiredEquipment = (order.options || []).filter((o) => EQUIPMENT_OPTIONS.includes(o));
+    const [dropLng, dropLat] = (order.destination && order.destination.coordinates) || [];
+    const dropoff = dropLat != null ? { lat: dropLat, lng: dropLng } : null;
+    // PIN tələb edən sifariş yalnız PIN daxil edə bilən (yeni versiyalı) sürücü tətbiqinə təklif olunur
+    const requirePin = Boolean(order.requirePin) || Boolean(settings.tripPinEnabled);
     const passes = [];
     for (const excludeIds of rounds) {
-      passes.push({ excludeIds, relaxed: false }, { excludeIds, relaxed: true });
+      passes.push(
+        { excludeIds, relaxed: false, requiredEquipment, dropoff, requirePin },
+        { excludeIds, relaxed: true, requiredEquipment, dropoff, requirePin }
+      );
     }
     for (const pass of passes) {
       const candidates = await matchingService.findEligibleDrivers(plng, plat, pass);
@@ -260,6 +288,7 @@ async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expe
       distanceToPickupMeters: Math.round(next.distanceMeters),
       queued: next.hasActiveOrder,
       now,
+      customerRating: await customerRatingOf(claimed.customerId),
     });
     realtime.toDriver(next.driver._id, 'new_order', offerPayload);
     // Tətbiq arxa planda / ekran kilidli olsa belə tam ekran təklif üçün push (socket-ə əlavə kanal)

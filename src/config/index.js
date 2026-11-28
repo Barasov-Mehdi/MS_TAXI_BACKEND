@@ -60,6 +60,12 @@ function validateConfig(cfg = config) {
     problems.push('JWT_ACCESS_SECRET və JWT_REFRESH_SECRET fərqli olmalıdır');
   }
   if (!process.env.SMS_API_KEY) problems.push('SMS_API_KEY təyin edilməyib (OTP göndərilə bilməz)');
+  // Çox instansiya (bir neçə Heroku dyno) Redis-siz işləyə bilməz: soket hadisələri instansiyalar arasında
+  // paylanmır, rate-limit sayğacları və lider kilidi ayrı-ayrı olur. REQUIRE_REDIS=true → Redis-siz qalxmır.
+  const redisOn = /^rediss?:\/\//i.test(process.env.REDIS_URL || '');
+  if (!redisOn && process.env.REQUIRE_REDIS === 'true') {
+    problems.push('REDIS_URL təyin edilməyib (REQUIRE_REDIS=true): çox instansiya rejimi üçün Redis vacibdir');
+  }
   if (problems.length) {
     throw new Error(`Yanlış production konfiqurasiyası:\n - ${problems.join('\n - ')}`);
   }
@@ -68,6 +74,9 @@ function validateConfig(cfg = config) {
   }
   if (cfg.corsOrigin === '*') {
     console.warn('[config] CORS_ORIGIN təyin edilməyib: bütün origin-lərə icazə verilir');
+  }
+  if (!redisOn) {
+    console.warn('[config] REDIS_URL yoxdur: YALNIZ 1 instansiya ilə işləyin (dyno sayını artırmazdan əvvəl Redis qoşun)');
   }
 }
 

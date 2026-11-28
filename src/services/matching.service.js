@@ -125,7 +125,39 @@ async function logWhyNoCandidates(pickupLng, pickupLat, nearbyCount, skipped, ex
  * excludeIds - artıq təklif olunmuş və ya başqa sifarişdə təklif gözləyən sürücülər.
  * (calculateScore saxlanılıb, lakin dispatch sıralaması üçün istifadə olunmur: sifarişi ən yaxın sürücü almalıdır.)
  */
-async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false } = {}) {
+/**
+ * "Evə gedirəm": sifarişin təyinatı sürücünü hədəfə ən azı minProgressPct faiz yaxınlaşdırmalıdır.
+ * Filtr yoxdursa / ayar söndürülübsə həmişə true.
+ */
+function fitsDestinationFilter(driver, dropoff, settings) {
+  const f = driver.destinationFilter;
+  if (!settings.destinationFilterEnabled || !f || f.lat == null || f.lng == null) return true;
+  if (!dropoff || dropoff.lat == null || dropoff.lng == null) return false;
+  const [dlng, dlat] = (driver.location && driver.location.coordinates) || [];
+  if (dlat == null) return false;
+  const fromDriver = haversineMeters(dlat, dlng, f.lat, f.lng);
+  const fromDropoff = haversineMeters(dropoff.lat, dropoff.lng, f.lat, f.lng);
+  const pct = Math.min(Math.max(Number(settings.destinationFilterMinProgressPct) || 20, 0), 90);
+  // Hədəfə artıq çox yaxındırsa (≤ 1.5 km), hədəfdən uzaqlaşdırmayan istənilən sifariş uyğundur
+  if (fromDriver <= 1500) return fromDropoff <= 1500;
+  return fromDropoff <= fromDriver * (1 - pct / 100);
+}
+
+/** Sifarişin tələb etdiyi avadanlıq (uşaq oturacağı, heyvan) sürücüdə varmı. */
+function hasEquipment(driver, required) {
+  if (!required || !required.length) return true;
+  const own = new Set((driver.equipment || []).map(String));
+  return required.every((r) => own.has(r));
+}
+
+/** PIN tələb edən sifariş: sürücü tətbiqi PIN daxil edə bilən versiyadadırmı (versiya bilinmirsə — köhnə sayılır). */
+function canEnterPin(driver, settings) {
+  const minCode = Number(settings.pinMinDriverVersionCode) || 0;
+  if (!minCode) return true;
+  return (Number(driver.appVersionCode) || 0) >= minCode;
+}
+
+async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false, requiredEquipment = [], dropoff = null, requirePin = false } = {}) {
   const settings = await getSettings();
   const maxR = settings.maxDriverRadius || 5000;
   const now = new Date();
@@ -165,6 +197,18 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
     const radius = Math.min(driver.radiusMeters || settings.defaultDriverRadius, settings.maxDriverRadius);
     if (dist > radius) {
       skipped.push({ driverId: String(driver._id), reason: 'OUT_OF_RADIUS', distM: Math.round(dist), radiusM: radius });
+      continue;
+    }
+    if (!hasEquipment(driver, requiredEquipment)) {
+      skipped.push({ driverId: String(driver._id), reason: 'NO_EQUIPMENT' });
+      continue;
+    }
+    if (requirePin && !canEnterPin(driver, settings)) {
+      skipped.push({ driverId: String(driver._id), reason: 'APP_TOO_OLD_FOR_PIN' });
+      continue;
+    }
+    if (!fitsDestinationFilter(driver, dropoff, settings)) {
+      skipped.push({ driverId: String(driver._id), reason: 'DESTINATION_FILTER' });
       continue;
     }
 
@@ -215,6 +259,9 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
 
 module.exports = {
   findEligibleDrivers,
+  fitsDestinationFilter,
+  hasEquipment,
+  canEnterPin,
   calculateScore,
   driverCanTakeNewOrder,
   distanceToCurrentDestination,

@@ -115,7 +115,8 @@ async function computeRouteChange({ order, stops: rawStops, distanceMeters, dura
 
   const totalMeters = Math.round(traveled + remaining.distanceMeters);
   const totalMin = Math.round((elapsedMin + remaining.durationMin) * 10) / 10;
-  const input = { distanceMeters: totalMeters, durationMin: totalMin, stopCount: stops.length - 1, vehicleType };
+  // Sifariş zamanı tətbiq olunan tələb çarpanı saxlanılır (marşrut dəyişəndə qiymət "surge"siz hesablanmasın)
+  const input = { distanceMeters: totalMeters, durationMin: totalMin, stopCount: stops.length - 1, vehicleType, demandMultiplier: snap.demandMultiplier || 1 };
   const raw = await pricingService.calculateTripPrice({ ...input, promoDiscountMinor: 0 });
   const discountMinor = await promoDiscount(order, raw.finalPriceMinor);
   const priced = await pricingService.calculateTripPrice({ ...input, promoDiscountMinor: discountMinor });

@@ -5,7 +5,6 @@ const { point, haversineMeters } = require('../utils/geo');
 const realtime = require('../websocket/emitter');
 const adminFeed = require('../websocket/adminFeed');
 const { Order } = require('../models');
-const matchingService = require('./matching.service');
 
 const { AppError } = require('../utils/errors');
 
@@ -84,8 +83,9 @@ async function updateDriverLocation(driver, payload) {
   adminFeed.driverLocation(driver); // admin panelin canlı xəritəsi
 
   if (driver.currentOrderId) {
-    // Yalnız lazım olan sahələr (hər GPS yeniləməsində tam sənəd oxunmasın)
-    const order = await Order.findById(driver.currentOrderId).select('customerId status').lean();
+    // Yalnız lazım olan sahələr, BİR sorğu ilə (əvvəl hər GPS yeniləməsində sifariş 2 dəfə oxunurdu:
+    // burada + distanceToCurrentDestination içində). Yüksək yükdə səfərdəki hər sürücü üçün DB sorğusu yarıya enir.
+    const order = await Order.findById(driver.currentOrderId).select('customerId status destination').lean();
     // Faktiki yol (odometr): yalnız səfər zamanı, dəqiq GPS ilə və real hərəkətdə (sıçrayışlar atılır)
     if (order && order.status === 'TRIP_STARTED' && prevCoords && !(prevCoords[0] === 0 && prevCoords[1] === 0)) {
       const step = haversineMeters(prevCoords[1], prevCoords[0], latitude, longitude);
@@ -103,7 +103,8 @@ async function updateDriverLocation(driver, payload) {
         realtime.toOrder(order._id, 'driver_location_updated', payload);
       }
     }
-    const dist = await matchingService.distanceToCurrentDestination(driver);
+    const dest = order && order.status === 'TRIP_STARTED' && order.destination && order.destination.coordinates;
+    const dist = Array.isArray(dest) ? haversineMeters(latitude, longitude, dest[1], dest[0]) : null;
     if (dist != null && dist <= settings.orderQueueActivationDistance) {
       realtime.toDriver(driver._id, 'queue_window_open', { distanceToDestinationMeters: dist });
     }
@@ -114,9 +115,13 @@ async function updateDriverLocation(driver, payload) {
 async function updateCustomerLocation(customer, payload) {
   if (!customer) throw new AppError('PROFILE_NOT_FOUND', 'Customer profile not found', 403);
   const { latitude, longitude } = parseCoordinates(payload);
-  customer.location = point(longitude, latitude);
-  customer.locationUpdatedAt = new Date();
-  await customer.save();
+  const location = point(longitude, latitude);
+  const locationUpdatedAt = new Date();
+  // Atomik yeniləmə: tam sənədi save() etmirik (həm daha yüngül, həm də paralel dəyişikliklərin üstünə yazmır).
+  // customer həm mongoose sənədi (REST), həm də lean obyekt (soket) ola bilər.
+  await Customer.updateOne({ _id: customer._id }, { $set: { location, locationUpdatedAt } });
+  customer.location = location;
+  customer.locationUpdatedAt = locationUpdatedAt;
   return customer;
 }
 

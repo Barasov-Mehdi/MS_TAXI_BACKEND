@@ -48,6 +48,19 @@ const driverSchema = new mongoose.Schema(
     appPlatform: { type: String, enum: ['android', 'ios', null], default: null },
     // "Yeniliklər" bölməsinə son baxış vaxtı (oxunmamış sayı bundan sonrakı xəbərlərdir)
     newsSeenAt: { type: Date, default: null },
+    // Avadanlıq: yalnız uyğun sürücüyə həmin seçimli sifariş gəlir (CHILD_SEAT → uşaq oturacağı, PET → heyvan qəbul edir)
+    equipment: [{ type: String, enum: ['CHILD_SEAT', 'PET'] }],
+    // "Evə gedirəm": yalnız bu nöqtəyə doğru aparan sifarişlər gəlir (gündə məhdud sayda)
+    destinationFilter: {
+      lat: { type: Number, default: null },
+      lng: { type: Number, default: null },
+      address: { type: String, default: '' },
+      setAt: { type: Date, default: null },
+    },
+    destinationFilterUses: {
+      day: { type: String, default: null }, // YYYY-MM-DD (Asia/Baku)
+      count: { type: Number, default: 0 },
+    },
     // Silinmiş sürücü (yumşaq silmə): siyahılarda görünmür, sifariş/qazanc tarixçəsi qalır
     deletedAt: { type: Date, default: null, index: true },
     deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

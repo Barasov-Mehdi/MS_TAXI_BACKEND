@@ -8,7 +8,7 @@ module.exports = mongoose.model(
     driverId: { type: mongoose.Schema.Types.ObjectId, ref: 'Driver' },
     category: {
       type: String,
-      enum: ['DRIVER_BEHAVIOR', 'VEHICLE_PROBLEM', 'PAYMENT', 'WRONG_ROUTE', 'SAFETY', 'OTHER'],
+      enum: ['DRIVER_BEHAVIOR', 'VEHICLE_PROBLEM', 'PAYMENT', 'WRONG_ROUTE', 'SAFETY', 'LOST_ITEM', 'OTHER'],
       required: true,
     },
     description: { type: String, required: true },

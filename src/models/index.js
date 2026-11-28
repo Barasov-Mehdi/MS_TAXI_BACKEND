@@ -7,6 +7,7 @@ module.exports = {
   OrderStatusHistory: require('./OrderStatusHistory'),
   Message: require('./Message'),
   Rating: require('./Rating'),
+  CustomerRating: require('./CustomerRating'),
   Complaint: require('./Complaint'),
   OrderIssue: require('./OrderIssue'),
   WalletTransaction: require('./WalletTransaction'),

@@ -21,7 +21,10 @@ const avatarService = require('../services/avatar.service');
 const { blockDuringMaintenance } = require('../services/maintenance.service');
 const receiptService = require('../services/receipt.service');
 const multer = require('multer');
-const { publicOrder } = require('../utils/publicOrder');
+const { publicOrder, withTripPin } = require('../utils/publicOrder');
+const surgeService = require('../services/surge.service');
+const realtime = require('../websocket/emitter');
+const referralService = require('../services/referral.service');
 const routeChange = require('../services/routeChange.service');
 const feesService = require('../services/fees.service');
 const { getSettings } = require('../services/settings.service');
@@ -39,7 +42,7 @@ function validated(schema) {
   };
 }
 
-const COMPLAINT_CATEGORIES = ['DRIVER_BEHAVIOR', 'VEHICLE_PROBLEM', 'PAYMENT', 'WRONG_ROUTE', 'SAFETY', 'OTHER'];
+const COMPLAINT_CATEGORIES = ['DRIVER_BEHAVIOR', 'VEHICLE_PROBLEM', 'PAYMENT', 'WRONG_ROUTE', 'SAFETY', 'LOST_ITEM', 'OTHER'];
 const CUSTOMER_LANGUAGES = ['az', 'ru', 'en', 'tr'];
 const AVATAR_KEY_RE = /^[a-z][a-z0-9]{0,11}$/;
 
@@ -171,8 +174,14 @@ router.post('/support/read', async (req, res, next) => {
 // Ad, soyad, istifadəçi adı və email sonradan əlavə oluna bilər. İstifadəçi adı boş qala bilməz.
 router.patch('/me', async (req, res, next) => {
   try {
-    const { firstName, lastName, username, email, language, avatarKey } = req.body;
+    const { firstName, lastName, username, email, language, avatarKey, tripPinEnabled } = req.body;
     const user = req.user;
+
+    // Səfər PIN-i (sərnişinin öz seçimi): yeni sifarişlərə tətbiq olunur
+    if (tripPinEnabled !== undefined) {
+      req.customer.tripPinEnabled = tripPinEnabled === true || tripPinEnabled === 'true';
+      await req.customer.save();
+    }
 
     // Tətbiqin dili (push bildirişləri üçün). Yanlış dəyər səssizcə nəzərə alınmır.
     if (language !== undefined && CUSTOMER_LANGUAGES.includes(String(language))) {
@@ -272,16 +281,20 @@ router.post('/orders/quote', async (req, res, next) => {
       durationMin: req.body.durationMin,
     });
     const quotes = {};
+    // Avtomatik tələb çarpanı: sifariş yaradılanda eyni xana / eyni keşdən gəlir (qiymət üst-üstə düşür)
+    const demand = await surgeService.getDemandInfo(pickup.lat, pickup.lng).catch(() => ({ multiplier: 1 }));
     for (const vehicleType of types) {
       const q = await pricingService.calculateTripPrice({
         ...metrics,
         stopCount: stops.length - 1,
         vehicleType: pricingService.normalizeVehicleType(vehicleType),
+        demandMultiplier: demand.multiplier,
       });
       quotes[vehicleType] = {
         priceMinor: q.finalPriceMinor,
         price: q.finalPriceMinor / 100,
         surgeMultiplier: q.surgeMultiplier,
+        demandMultiplier: q.demandMultiplier,
       };
     }
 
@@ -319,7 +332,15 @@ router.post('/orders/quote', async (req, res, next) => {
         if (quotes[t].originalPriceMinor != null) quotes[t].originalPriceMinor += debtMinor;
       }
     }
-    ok(res, { quotes, promo, ...metrics, cancellationDebtMinor: debtMinor, currency: 'AZN' });
+    ok(res, {
+      quotes,
+      promo,
+      ...metrics,
+      cancellationDebtMinor: debtMinor,
+      // > 1 → tətbiq "Yüksək tələb" nişanını göstərir
+      demandMultiplier: demand.multiplier || 1,
+      currency: 'AZN',
+    });
   } catch (e) { next(e); }
 });
 
@@ -345,6 +366,8 @@ router.post('/orders', blockDuringMaintenance, async (req, res, next) => {
       promoCode,
       paymentMethod,
       passenger: req.body.passenger,
+      note: req.body.note,
+      options: req.body.options,
       idempotencyKey: req.headers['idempotency-key'] ? String(req.headers['idempotency-key']).slice(0, 100) : undefined,
     });
     ok(res, { order: publicOrder(order) }, {}, 201);
@@ -464,11 +487,12 @@ router.get('/orders/active', async (req, res, next) => {
       customerId: req.customer._id,
       deletedAt: null,
       status: { $nin: [...inactive, ...waiting] },
-    }).sort({ createdAt: -1 });
+    }).select('+startPin').sort({ createdAt: -1 });
     if (live) {
-      const cancelFee = await feesService.cancellationFeeFor(live, await getSettings()).catch(() => null);
+      const settings = await getSettings();
+      const cancelFee = await feesService.cancellationFeeFor(live, settings).catch(() => null);
       return ok(res, {
-        order: publicOrder(live),
+        order: withTripPin(live, publicOrder(live), settings.tripPinEnabled),
         driver: await publicDriver(live),
         awaitingRating: false,
         cancelFee: cancelFee ? { amountMinor: cancelFee.amountMinor, reason: cancelFee.reason, freeUntil: cancelFee.freeUntil, feeMinor: cancelFee.feeMinor || cancelFee.amountMinor } : null,
@@ -490,10 +514,11 @@ router.get('/orders/active', async (req, res, next) => {
 
 router.get('/orders/:id', async (req, res, next) => {
   try {
-    const order = await Order.findOne({ _id: req.params.id, customerId: req.customer._id });
+    const order = await Order.findOne({ _id: req.params.id, customerId: req.customer._id }).select('+startPin');
     if (!order) throw new AppError('ORDER_NOT_FOUND', 'Order not found', 404);
     const driverPublic = await publicDriver(order);
-    ok(res, { order: publicOrder(order), driver: driverPublic });
+    const { tripPinEnabled } = await getSettings();
+    ok(res, { order: withTripPin(order, publicOrder(order), tripPinEnabled), driver: driverPublic });
   } catch (e) { next(e); }
 });
 
@@ -600,6 +625,37 @@ router.post('/orders/:id/route', validated(routeBody), async (req, res, next) =>
   } catch (e) { next(e); }
 });
 
+// Bahşiş (nağd): { amountMinor } — 0 bahşişi ləğv edir. Yalnız səfər bitməzdən əvvəl.
+router.post(
+  '/orders/:id/tip',
+  validated(Joi.object({ amountMinor: Joi.number().integer().min(0).max(100000).required() })),
+  async (req, res, next) => {
+    try {
+      const order = await Order.findOne({ _id: req.params.id, customerId: req.customer._id });
+      if (!order) throw new AppError('ORDER_NOT_FOUND', 'Sifariş tapılmadı', 404);
+      const updated = await orderService.setTip({ order, amountMinor: req.body.amountMinor });
+      ok(res, { order: publicOrder(updated) });
+    } catch (e) { next(e); }
+  }
+);
+
+// "Dostunu dəvət et": şəxsi kod, dəvət olunanlar, mükafat promo kodları
+router.get('/referral', async (req, res, next) => {
+  try {
+    ok(res, await referralService.overview(req.customer, req.user));
+  } catch (e) { next(e); }
+});
+
+router.post(
+  '/referral/apply',
+  validated(Joi.object({ code: Joi.string().trim().min(3).max(20).required() })),
+  async (req, res, next) => {
+    try {
+      ok(res, await referralService.applyCode(req.customer, req.body.code));
+    } catch (e) { next(e); }
+  }
+);
+
 router.post(
   '/orders/:id/complaints',
   validated(Joi.object({
@@ -615,8 +671,26 @@ router.post(
   try {
     const order = await Order.findOne({ _id: req.params.id, customerId: req.customer._id });
     if (!order) throw new AppError('ORDER_NOT_FOUND', 'Sifariş tapılmadı', 404);
-    const open = await Complaint.findOne({ orderId: order._id, status: { $nin: ['RESOLVED', 'REJECTED'] } });
-    if (open) throw new AppError('COMPLAINT_EXISTS', 'Bu səfər üzrə şikayətiniz artıq baxılır', 409);
+    const lost = req.body.category === 'LOST_ITEM';
+    if (lost) {
+      // Unudulmuş əşya: yalnız bitmiş səfər üçün, səfərdən sonra müəyyən saat ərzində
+      const { lostItemReportHours } = await getSettings();
+      const hours = Number(lostItemReportHours) || 72;
+      const doneAt = order.completedAt || order.updatedAt;
+      if (!order.driverId || !order.completedAt) throw new AppError('LOST_ITEM_NOT_ALLOWED', 'Yalnız bitmiş səfər üçün bildirmək olar', 409);
+      if (Date.now() - new Date(doneAt).getTime() > hours * 3600 * 1000) {
+        throw new AppError('LOST_ITEM_TOO_LATE', `Səfərdən ${hours} saat keçib. Ofislə əlaqə saxlayın`, 409);
+      }
+    }
+    // Unudulmuş əşya bildirişi ayrıca sayılır: açıq şikayət olsa da göndərmək olar (və əksinə)
+    const open = await Complaint.findOne({
+      orderId: order._id,
+      status: { $nin: ['RESOLVED', 'REJECTED'] },
+      category: lost ? 'LOST_ITEM' : { $ne: 'LOST_ITEM' },
+    });
+    if (open) {
+      throw new AppError('COMPLAINT_EXISTS', lost ? 'Bu səfər üzrə bildirişiniz artıq göndərilib' : 'Bu səfər üzrə şikayətiniz artıq baxılır', 409);
+    }
     const c = await Complaint.create({
       orderId: order._id,
       customerId: req.customer._id,
@@ -626,6 +700,20 @@ router.post(
       attachments: req.body.attachments || [],
     });
     adminFeed.feedback({ order, complaint: { _id: c._id, category: c.category } });
+    if (lost && order.driverId) {
+      // Sürücüyə dərhal: tətbiq açıqdırsa pəncərə, bağlıdırsa push. Sürücü sərnişinə zəng edə bilər.
+      const u = req.user;
+      const payload = {
+        orderId: order._id,
+        complaintId: c._id,
+        description: c.description,
+        customerName: [u.firstName, u.lastName].filter(Boolean).join(' ').trim() || u.username || '',
+        customerPhone: u.phone || '',
+        completedAt: order.completedAt,
+      };
+      realtime.toDriver(order.driverId, 'lost_item_reported', payload);
+      require('../services/push.service').notifyLostItem(order.driverId, { orderId: order._id, description: c.description }).catch(() => {});
+    }
     ok(res, { complaint: c }, {}, 201);
   } catch (e) { next(e); }
   }

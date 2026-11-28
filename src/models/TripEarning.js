@@ -22,6 +22,8 @@ const schema = new mongoose.Schema(
     distanceMeters: { type: Number, default: 0 },
     durationMin: { type: Number, default: 0 },
     paymentMethod: { type: String, default: 'CASH' },
+    // Bahşiş (nağd, komissiyasız): netMinor-a daxildir
+    tipMinor: { type: Number, default: 0 },
     pickupAddress: { type: String, default: '' },
     destinationAddress: { type: String, default: '' },
     // true: sifariş artıq silinmişdi, qeyd komissiya əməliyyatından bərpa olunub (gross təxminidir)

@@ -155,14 +155,18 @@ function attachWebsocket(httpServer) {
         return typeof cb === 'function' && cb({ ok: true, throttled: true });
       }
       socket.data.locAt = now;
-      const d = await Driver.findOne({ userId: user._id });
+      // Ən sıx hadisədir (hər onlayn sürücü 8–15 san-dən bir): yalnız lazım olan sahələr, lean (mongoose sənədi
+      // qurulmur — CPU və yaddaş qənaəti). Bütün yazılar location.service-də atomik updateOne ilədir.
+      const d = await Driver.findOne({ userId: user._id })
+        .select('_id cityId isOnline currentOrderId location locationMeta locationUpdatedAt locationFixAt')
+        .lean();
       await locationService.updateDriverLocation(d, payload);
       if (typeof cb === 'function') cb({ ok: true });
     }));
 
     socket.on('customer_location_update', safe(async (payload, cb) => {
       if (user.role !== 'CUSTOMER') throw Object.assign(new Error('FORBIDDEN'), { code: 'FORBIDDEN', status: 403 });
-      const c = await Customer.findOne({ userId: user._id });
+      const c = await Customer.findOne({ userId: user._id }).select('_id').lean();
       await locationService.updateCustomerLocation(c, payload);
       if (typeof cb === 'function') cb({ ok: true });
     }));

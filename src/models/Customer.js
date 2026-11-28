@@ -31,6 +31,16 @@ const customerSchema = new mongoose.Schema(
       createdAt: { type: Date, default: Date.now },
       _id: false,
     }],
+    // Səfər PIN-i (sərnişinin öz seçimi, standart: söndürülü): açıqdırsa sürücü "Başlat" üçün PIN daxil etməlidir
+    tripPinEnabled: { type: Boolean, default: false },
+    // Sürücülərin sərnişinə verdiyi reytinq (sürücü təklifdə görür)
+    ratingAvg: { type: Number, default: null },
+    ratingCount: { type: Number, default: 0 },
+    // "Dostunu dəvət et": şəxsi kod (ilk istəkdə yaradılır), kimin kodu ilə gəlib, mükafat verilibmi
+    referralCode: { type: String, default: undefined },
+    referredBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Customer', default: null },
+    referralAppliedAt: { type: Date, default: null },
+    referralRewardedAt: { type: Date, default: null },
     // Sifariş yaradılarkən qısa kilid: eyni anda iki sorğu iki aktiv sifariş yaratmasın
     orderLockAt: { type: Date, default: null, select: false },
   },
@@ -43,5 +53,7 @@ customerSchema.index({ location: '2dsphere' });
 customerSchema.index({ fcmToken: 1 }, { sparse: true });
 // Kütləvi bildirişlər (yeniləmə / yeniliklər) üçün: tokeni olan müştərilər _id sırası ilə səhifələnir
 customerSchema.index({ appPlatform: 1, appVersionCode: 1 });
+customerSchema.index({ referralCode: 1 }, { unique: true, sparse: true });
+customerSchema.index({ referredBy: 1 }, { sparse: true });
 
 module.exports = mongoose.model('Customer', customerSchema);

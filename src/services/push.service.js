@@ -501,6 +501,30 @@ function notifySupportMessage(driverId, { messageId, adminName, text }) {
   });
 }
 
+/** Sərnişin bahşiş əlavə etdi (nağd: səfərin sonunda məbləğlə birlikdə alınır). */
+function notifyTip(driverId, { orderId, tipMinor }) {
+  return sendNotification(driverId, {
+    title: 'Bahşiş',
+    body: `Sərnişin ${(tipMinor / 100).toFixed(2)} ₼ bahşiş əlavə etdi. Səfərin sonunda məbləğlə birlikdə alın.`,
+    type: 'order_tip',
+    channel: 'trip',
+    tag: `tip_${orderId}`,
+    data: { orderId: String(orderId) },
+  });
+}
+
+/** Sərnişin maşında əşyasını unudub (səfərdən sonra bildirib). */
+function notifyLostItem(driverId, { orderId, description }) {
+  return sendNotification(driverId, {
+    title: 'Sərnişin əşyasını unudub',
+    body: clip(description, 160) || 'Maşını yoxlayın və sərnişinlə əlaqə saxlayın.',
+    type: 'lost_item',
+    channel: 'support',
+    tag: `lost_${orderId}`,
+    data: { orderId: String(orderId) },
+  });
+}
+
 /** Sifariş ləğv olundu (sərnişin və ya admin tərəfindən). */
 function notifyOrderCancelled(driverId, orderId, by) {
   const byAdmin = by === 'ADMIN';
@@ -645,6 +669,8 @@ function sendOffer(driverId, payload) {
         }))
       ),
       paymentMethod: str(payload.paymentMethod),
+      note: str(payload.note).slice(0, 200),
+      options: (payload.options || []).join(','),
       queued: payload.queued ? '1' : '0',
       offerExpiresAt: payload.offerExpiresAt ? new Date(payload.offerExpiresAt).toISOString() : '',
       serverTime: payload.serverTime ? new Date(payload.serverTime).toISOString() : new Date().toISOString(),
@@ -780,6 +806,8 @@ module.exports = {
   notifySupportMessage,
   notifyDocument,
   notifyOrderCancelled,
+  notifyTip,
+  notifyLostItem,
   notifyQueuedOrder,
   notifyOrderAssigned,
   notifyOrderRemoved,

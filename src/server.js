@@ -28,7 +28,12 @@ app.use(helmet());
 app.use(cors({ origin: config.corsOrigin }));
 app.use(compression());
 app.use(express.json({ limit: '1mb' }));
-app.use(morgan(config.env === 'production' ? 'combined' : 'dev'));
+// Production-da ən sıx, uğurlu sorğular loglanmır (mövqe, sağlamlıq yoxlaması): minlərlə sürücüdə log həcmi
+// (Heroku log limiti, xərc) və CPU yükü kəskin azalır. Xətalı (4xx/5xx) cavablar həmişə loglanır.
+const NOISY_PATHS = new Set(['/drivers/location', '/customers/location', '/health']);
+app.use(morgan(config.env === 'production' ? 'combined' : 'dev', {
+  skip: (req, res) => config.env === 'production' && res.statusCode < 400 && NOISY_PATHS.has((req.originalUrl || '').split('?')[0]),
+}));
 // /health limitdən kənardadır: monitorinq/load balancer sorğuları kvotanı yemir.
 app.use('/health', require('./routes/health.routes'));
 // "Yeniliklər" şəkilləri: statik, uzun keşlənir, limitdən kənar
@@ -171,6 +176,3 @@ if (require.main === module) {
 }
 
 module.exports = { app, server, start, shutdown };
-
-
-// asdasd

@@ -76,6 +76,43 @@ const DEFAULTS = {
   customerIosNotes: [],
   customerIosStoreUrl: '',
 
+  // ---- Avtomatik tələb qiyməti (surge): götürmə nöqtəsi ətrafında axtarışda olan sifariş / boş sürücü nisbəti ----
+  // Söndürülüdürsə yalnız tarifdəki əl ilə çarpan işləyir.
+  autoSurgeEnabled: false,
+  autoSurgeMax: 1.8,
+  autoSurgeRadiusMeters: 3000,
+  autoSurgeWindowMinutes: 10,
+  // Nisbət bu həddən yuxarı olanda çarpan artmağa başlayır; hər +1 nisbət üçün çarpan +autoSurgeSlope
+  autoSurgeThreshold: 1.5,
+  autoSurgeSlope: 0.25,
+
+  // ---- Bahşiş (nağd, komissiyasız) ----
+  tipsEnabled: true,
+  maxTipMinor: 2000,
+
+  // ---- Səfər PIN-i: sürücü "Başlat" üçün sərnişinin dediyi 4 rəqəmli kodu daxil edir ----
+  // Standart: hər sərnişin özü seçir (tətbiq → Parametrlər). tripPinEnabled=true → HAMI üçün məcburi.
+  tripPinEnabled: false,
+  // PIN tələb edən sifarişlər yalnız bu versiyadan (Android versionCode) yeni sürücü tətbiqinə təklif olunur:
+  // köhnə tətbiqdə PIN sahəsi yoxdur, səfəri başlada bilməzdi.
+  pinMinDriverVersionCode: 13,
+
+  // ---- "Dostunu dəvət et": dəvət edən və gələn hər biri ilk səfərdən sonra promo kod alır ----
+  referralEnabled: true,
+  referralRewardMinor: 200,
+  referralRewardDays: 60,
+  // Kodu yalnız qeydiyyatdan sonrakı bu qədər gün ərzində və ilk səfərdən əvvəl daxil etmək olar
+  referralApplyDays: 30,
+
+  // ---- "Evə gedirəm" (sürücü): yalnız seçilmiş nöqtəyə doğru aparan sifarişlər ----
+  destinationFilterEnabled: true,
+  destinationFilterDailyLimit: 2,
+  // Sifarişin təyinatı sürücünü hədəfə ən azı bu faiz yaxınlaşdırmalıdır
+  destinationFilterMinProgressPct: 20,
+
+  // ---- Unudulmuş əşya: sərnişin səfərdən sonra bu qədər saat ərzində bildirə bilər ----
+  lostItemReportHours: 72,
+
   // ---- Texniki işlər rejimi (services/maintenance.service.js): PUT /admin/maintenance ----
   maintenanceEnabled: false,
   maintenanceMessage: '',

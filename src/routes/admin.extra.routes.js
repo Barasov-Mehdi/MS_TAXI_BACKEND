@@ -221,6 +221,9 @@ router.get('/customers', async (req, res, next) => {
           completed: n.completed || 0,
           cancelled: n.cancelled || 0,
           lastOrderAt: n.lastAt || null,
+          // Sürücülərin bu sərnişinə verdiyi orta qiymət
+          ratingAvg: c.ratingCount ? Math.round(c.ratingAvg * 10) / 10 : null,
+          ratingCount: c.ratingCount || 0,
         };
       }),
       total,
@@ -269,7 +272,9 @@ router.get('/customers/:id', async (req, res, next) => {
       Rating.find({ customerId: c._id }).sort({ createdAt: -1 }).limit(20).lean(),
       Complaint.find({ customerId: c._id }).sort({ createdAt: -1 }).limit(20).lean(),
     ]);
-    const drivers = await views.driverInfoMap(ratings.map((r) => r.driverId));
+    // Sürücülərin sərnişinə verdiyi qiymətlər (ikitərəfli reytinq)
+    const driverRatings = await require('../models').CustomerRating.find({ customerId: c._id }).sort({ createdAt: -1 }).limit(20).lean();
+    const drivers = await views.driverInfoMap([...ratings.map((r) => r.driverId), ...driverRatings.map((r) => r.driverId)]);
     ok(res, {
       customer: {
         _id: c._id,
@@ -289,10 +294,16 @@ router.get('/customers/:id', async (req, res, next) => {
         appVersionName: c.appVersionName || null,
         appPlatform: c.appPlatform || null,
         language: c.language || 'az',
+        ratingAvg: c.ratingCount ? Math.round(c.ratingAvg * 10) / 10 : null,
+        ratingCount: c.ratingCount || 0,
+        referralCode: c.referralCode || null,
+        tripPinEnabled: Boolean(c.tripPinEnabled),
+        referredBy: c.referredBy || null,
       },
       stats: totals[0] || { total: 0, completed: 0, cancelled: 0, spent: 0 },
       orders: await views.enrichOrders(orders),
       ratings: ratings.map((r) => ({ ...r, driver: drivers.get(String(r.driverId)) || null })),
+      driverRatings: driverRatings.map((r) => ({ ...r, driver: drivers.get(String(r.driverId)) || null })),
       complaints,
     });
   } catch (e) { next(e); }

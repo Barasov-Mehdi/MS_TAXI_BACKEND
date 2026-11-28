@@ -7,6 +7,7 @@ const PICK = [
   '_id', 'customerId', 'driverId', 'status',
   'pickup', 'destination', 'pickupAddress', 'pickupLabel', 'stops',
   'distanceMeters', 'durationMin', 'vehicleType', 'paymentMethod', 'passenger', 'promoCode',
+  'note', 'options', 'tipMinor', 'requirePin',
   'acceptedAt', 'arrivedAt', 'startedAt', 'completedAt', 'cancelledAt', 'cancelReason', 'cancelledBy',
   'searchDeadlineAt', 'tripMeters', 'stoppedEarly', 'continuedToOrderId', 'continuedFromOrderId',
   'scheduledRideId', 'ratingId', 'version', 'createdAt', 'updatedAt',
@@ -14,13 +15,26 @@ const PICK = [
 
 const SNAPSHOT_PICK = [
   'baseFareMinor', 'distanceFareMinor', 'timeFareMinor', 'stopFareMinor', 'waitingFareMinor', 'discountMinor',
-  'surgeMultiplier', 'finalPriceMinor', 'originalFinalPriceMinor', 'initialFinalPriceMinor', 'cancellationDebtMinor',
+  'surgeMultiplier', 'demandMultiplier', 'finalPriceMinor', 'originalFinalPriceMinor', 'initialFinalPriceMinor', 'cancellationDebtMinor',
   'vehicleType',
 ];
 
 function plain(doc) {
   if (!doc) return null;
   return typeof doc.toObject === 'function' ? doc.toObject() : doc;
+}
+
+const PIN_VISIBLE = new Set(['DRIVER_ASSIGNED', 'DRIVER_ON_THE_WAY', 'DRIVER_HEADING_TO_CUSTOMER', 'DRIVER_ARRIVED']);
+
+/**
+ * Səfər PIN-i yalnız SƏRNİŞİNƏ, ayar açıq olanda və səfər başlamazdan əvvəl göstərilir.
+ * (Sənəd '+startPin' ilə oxunmayıbsa sahə yoxdur — sürücüyə gedən cavablara heç vaxt düşmür.)
+ */
+function withTripPin(doc, out, pinEnabled) {
+  const o = plain(doc);
+  const required = Boolean(pinEnabled) || Boolean(o && o.requirePin);
+  if (required && o && o.startPin && PIN_VISIBLE.has(o.status)) out.startPin = o.startPin;
+  return out;
 }
 
 function publicOrder(doc, extra = {}) {
@@ -44,4 +58,4 @@ function publicOrder(doc, extra = {}) {
   return { ...out, ...extra };
 }
 
-module.exports = { publicOrder };
+module.exports = { publicOrder, withTripPin };

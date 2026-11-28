@@ -30,6 +30,17 @@ const orderSchema = new mongoose.Schema(
       name: { type: String, default: '' },
       phone: { type: String, default: '' },
     },
+    // Sərnişinin sürücüyə qeydi ("2-ci podyezd", "qapının qarşısında") və seçimlər (uşaq oturacağı, heyvan, baqaj)
+    note: { type: String, default: '', maxlength: 200 },
+    options: [{ type: String, enum: ['CHILD_SEAT', 'PET', 'LUGGAGE'] }],
+    // Bahşiş (nağd): səfər bitməmiş sərnişin seçir, sürücü məbləğlə birlikdə alır. Komissiya tutulmur.
+    tipMinor: { type: Number, default: 0, min: 0 },
+    // Səfər PIN-i: sərnişin sürücüyə deyir, sürücü "Başlat" zamanı daxil edir (yanlış maşına minməyin qarşısı).
+    // select:false — sürücüyə gedən heç bir cavaba/hadisəyə düşməsin; yalnız müştəri endpoint-ləri açıq seçir.
+    startPin: { type: String, default: null, select: false },
+    // Bu sifarişdə PIN məcburidirmi (sərnişin öz ayarında açıb və ya admin hamı üçün açıb) — sifariş yaradılanda qeyd olunur
+    requirePin: { type: Boolean, default: false },
+    pinAttempts: { type: Number, default: 0, select: false },
     promoCode: { type: String, default: null },
     promoUsageId: { type: mongoose.Schema.Types.ObjectId, ref: 'PromoUsage', default: null },
     pricingSnapshot: {
@@ -43,6 +54,8 @@ const orderSchema = new mongoose.Schema(
       waitingFareMinor: Number,
       discountMinor: Number,
       surgeMultiplier: Number,
+      // Avtomatik tələb çarpanı (tarifin öz çarpanından ayrı): marşrut dəyişəndə / dayandırılanda eyni qalır
+      demandMultiplier: Number,
       finalPriceMinor: Number,
       // Səfər yarıda dayandırılıbsa: ilkin (tam) qiymət burada saxlanılır, finalPriceMinor isə gedilən km qədərdir
       originalFinalPriceMinor: Number,
