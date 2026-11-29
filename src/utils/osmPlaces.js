@@ -202,7 +202,10 @@ function buildAddress(feature, near) {
   if (feature.kind === 'poi' && t['addr:street']) {
     parts.push(t['addr:housenumber'] ? `${t['addr:street']} ${t['addr:housenumber']}` : t['addr:street']);
   }
-  const localName = near.local && near.local.name;
+  // Şəhərin özünə ünvan yazılmır; kənd / məhəllə üçün yalnız aid olduğu şəhər (yanındakı başqa kənd yox)
+  if (feature.kind === 'city') return '';
+  const settlementItself = feature.kind === 'village' || feature.kind === 'district';
+  const localName = !settlementItself && near.local && near.local.name;
   const cityName = near.city && near.city.name;
   const own = normalizeText(feature.name);
   if (localName && normalizeText(localName) !== own) parts.push(localName);
