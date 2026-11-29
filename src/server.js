@@ -88,6 +88,7 @@ app.use('/customers/places', placesRouter);
 app.use('/customers/scheduled-rides', scheduledRouter);
 app.use('/customers', require('./routes/customer.routes'));
 app.use('/drivers', require('./routes/driver.routes'));
+app.use('/admin/known-places', require('./routes/admin.places.routes'));
 app.use('/admin', require('./routes/admin.routes'));
 
 app.use(notFoundHandler);

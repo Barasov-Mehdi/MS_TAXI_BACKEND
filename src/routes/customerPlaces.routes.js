@@ -3,6 +3,7 @@
  *   /customers/places           GET, POST       ünvanlar (Ev, İş, digər)
  *   /customers/places/:id       PATCH, DELETE
  *   /customers/places/:id/use   POST            ünvan istifadə olundu (axtarışda yuxarı çıxır)
+ *   /customers/places/search    GET             öz ünvan bazasında axtarış (OSM + admin yerləri)
  *   /customers/scheduled-rides      GET, POST   planlı (avtomatik) sifarişlər
  *   /customers/scheduled-rides/:id  PATCH, DELETE
  */
@@ -12,6 +13,7 @@ const { authenticate, requireRoles } = require('../middleware/auth');
 const { ok, AppError } = require('../utils/errors');
 const places = require('../services/savedPlace.service');
 const scheduled = require('../services/scheduledRide.service');
+const knownPlaces = require('../services/knownPlace.service');
 
 function checkId(code, message) {
   return (req, res, next, id) => (mongoose.isValidObjectId(id) ? next() : next(new AppError(code, message, 404)));
@@ -20,6 +22,17 @@ function checkId(code, message) {
 const placesRouter = express.Router();
 placesRouter.use(authenticate, requireRoles('CUSTOMER'));
 placesRouter.param('id', checkId('PLACE_NOT_FOUND', 'Ünvan tapılmadı'));
+
+// Öz ünvan bazasında axtarış (pulsuz; tapılmasa tətbiq Mapbox-a müraciət edir)
+//   GET /customers/places/search?q=aptek&lat=41.63&lng=46.64&limit=10
+placesRouter.get('/search', async (req, res, next) => {
+  try {
+    const q = String(req.query.q || '').slice(0, 100);
+    const near = knownPlaces.validPoint(req.query.lat, req.query.lng);
+    const limit = Math.max(1, Math.min(20, Number(req.query.limit) || 10));
+    ok(res, { results: await knownPlaces.search(q, near, { limit }) });
+  } catch (e) { next(e); }
+});
 
 placesRouter.get('/', async (req, res, next) => {
   try {

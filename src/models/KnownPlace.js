@@ -1,0 +1,43 @@
+const mongoose = require('mongoose');
+
+/**
+ * Öz ünvan bazası: OpenStreetMap-dən köçürülmüş və admin tərəfindən əlavə edilmiş yerlər.
+ * Müştəri axtarışı əvvəlcə burada aparılır (pulsuz), tapılmasa Mapbox-a gedir.
+ *
+ * Qeyd: Mapbox / Google nəticələri BURAYA YAZILMIR — onların istifadə qaydaları nəticələri
+ * saxlamağı qadağan edir. Yalnız OSM (ODbL lisenziyası, "© OpenStreetMap" göstərilməlidir) və admin məlumatı.
+ */
+const knownPlaceSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, maxlength: 200 },
+    // Alt sətir: "Zaqatala" / "Nizami küçəsi, Zaqatala"
+    address: { type: String, default: '', maxlength: 300 },
+    kind: {
+      type: String,
+      enum: ['city', 'village', 'district', 'street', 'address', 'poi'],
+      default: 'poi',
+    },
+    // poi üçün: pharmacy, hospital, school, cafe ... (OSM teq dəyəri)
+    category: { type: String, default: '', maxlength: 60 },
+    location: {
+      type: { type: String, enum: ['Point'], default: 'Point' },
+      coordinates: { type: [Number], required: true }, // [lng, lat]
+    },
+    // Axtarış üçün sadələşdirilmiş sözlər (ad + alternativ adlar + ünvan)
+    tokens: { type: [String], default: [] },
+    source: { type: String, enum: ['osm', 'admin'], required: true },
+    osmId: { type: String, default: undefined }, // "n123" / "w456" — təkrar importda yenilənir
+    // Sıralama: böyük şəhər, məşhur məkan yuxarı çıxır; admin əl ilə artıra bilər
+    rank: { type: Number, default: 0 },
+    active: { type: Boolean, default: true },
+    importedAt: { type: Date, default: null },
+  },
+  { timestamps: true }
+);
+
+knownPlaceSchema.index({ tokens: 1 });
+knownPlaceSchema.index({ location: '2dsphere' });
+knownPlaceSchema.index({ osmId: 1 }, { unique: true, sparse: true });
+knownPlaceSchema.index({ source: 1, importedAt: 1 });
+
+module.exports = mongoose.model('KnownPlace', knownPlaceSchema);

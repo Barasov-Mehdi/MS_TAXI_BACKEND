@@ -31,8 +31,6 @@ const customerSchema = new mongoose.Schema(
       createdAt: { type: Date, default: Date.now },
       _id: false,
     }],
-    // Səfər PIN-i (sərnişinin öz seçimi, standart: söndürülü): açıqdırsa sürücü "Başlat" üçün PIN daxil etməlidir
-    tripPinEnabled: { type: Boolean, default: false },
     // Sürücülərin sərnişinə verdiyi reytinq (sürücü təklifdə görür)
     ratingAvg: { type: Number, default: null },
     ratingCount: { type: Number, default: 0 },

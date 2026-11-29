@@ -297,7 +297,6 @@ router.get('/customers/:id', async (req, res, next) => {
         ratingAvg: c.ratingCount ? Math.round(c.ratingAvg * 10) / 10 : null,
         ratingCount: c.ratingCount || 0,
         referralCode: c.referralCode || null,
-        tripPinEnabled: Boolean(c.tripPinEnabled),
         referredBy: c.referredBy || null,
       },
       stats: totals[0] || { total: 0, completed: 0, cancelled: 0, spent: 0 },

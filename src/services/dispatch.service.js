@@ -138,6 +138,8 @@ function buildOfferPayload(order, { distanceToPickupMeters, queued, now, custome
     options: order.options || [],
     // Sürücü əvvəlcədən bilsin: "Başlat" üçün sərnişinin PIN-i lazım olacaq
     requirePin: Boolean(order.requirePin),
+    // Uşaq sərnişin: sürücü təklifdə görür
+    childMode: Boolean(order.childMode),
     customerRating,
     queued: Boolean(queued),
     // client geri sayımı offerExpiresAt - serverTime fərqindən aparmalıdır (cihaz saatına güvənmədən)
@@ -216,11 +218,13 @@ async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expe
     const dropoff = dropLat != null ? { lat: dropLat, lng: dropLng } : null;
     // PIN tələb edən sifariş yalnız PIN daxil edə bilən (yeni versiyalı) sürücü tətbiqinə təklif olunur
     const requirePin = Boolean(order.requirePin) || Boolean(settings.tripPinEnabled);
+    // Uşaq rejimi: yalnız yüksək reytinqli, təcrübəli sürücülər
+    const childMode = Boolean(order.childMode);
     const passes = [];
     for (const excludeIds of rounds) {
       passes.push(
-        { excludeIds, relaxed: false, requiredEquipment, dropoff, requirePin },
-        { excludeIds, relaxed: true, requiredEquipment, dropoff, requirePin }
+        { excludeIds, relaxed: false, requiredEquipment, dropoff, requirePin, childMode },
+        { excludeIds, relaxed: true, requiredEquipment, dropoff, requirePin, childMode }
       );
     }
     for (const pass of passes) {

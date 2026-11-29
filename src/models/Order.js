@@ -38,7 +38,9 @@ const orderSchema = new mongoose.Schema(
     // Səfər PIN-i: sərnişin sürücüyə deyir, sürücü "Başlat" zamanı daxil edir (yanlış maşına minməyin qarşısı).
     // select:false — sürücüyə gedən heç bir cavaba/hadisəyə düşməsin; yalnız müştəri endpoint-ləri açıq seçir.
     startPin: { type: String, default: null, select: false },
-    // Bu sifarişdə PIN məcburidirmi (sərnişin öz ayarında açıb və ya admin hamı üçün açıb) — sifariş yaradılanda qeyd olunur
+    // Uşaq rejimi: valideyn uşağı üçün sifariş verir. PIN məcburidir (uşaq kodu sürücüyə deyir), sürücü "Uşaq sərnişin" görür.
+    childMode: { type: Boolean, default: false },
+    // Bu sifarişdə PIN məcburidirmi (uşaq rejimi və ya admin hamı üçün açıb) — sifariş yaradılanda qeyd olunur
     requirePin: { type: Boolean, default: false },
     pinAttempts: { type: Number, default: 0, select: false },
     promoCode: { type: String, default: null },
@@ -149,6 +151,8 @@ orderSchema.index({ status: 1, dispatchDueAt: 1 });
 orderSchema.index({ status: 1, currentOfferDriverId: 1 });
 // Sürücü profili: son 30 gündə neçə təklif aldığı (qəbul faizi)
 orderSchema.index({ offeredToDriverIds: 1, createdAt: -1 });
+// Admin: uşaq rejimli sifarişlər
+orderSchema.index({ childMode: 1, createdAt: -1 }, { partialFilterExpression: { childMode: true } });
 // Eyni Idempotency-Key ilə paralel sorğular iki sifariş yarada bilməsin.
 orderSchema.index(
   { customerId: 1, idempotencyKey: 1 },

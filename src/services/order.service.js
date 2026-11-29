@@ -154,6 +154,8 @@ async function createOrderUnlocked({
   passenger,
   note,
   options,
+  childMode = false,
+  requirePin: requirePinAsked = false,
   idempotencyKey,
   // Daxili istifadə: bu sürücülərə təklif getməsin (məs. səfəri dayandıran sürücü)
   excludeDriverIds = [],
@@ -250,7 +252,9 @@ async function createOrderUnlocked({
         note: cleanNote(note),
         options: cleanOptions(options),
         startPin: newTripPin(),
-        requirePin: Boolean(customer.tripPinEnabled) || Boolean((await getSettings()).tripPinEnabled),
+        // Uşaq rejimi: PIN məcburi, sürücü "Uşaq sərnişin" görür. Admin PIN-i hamı üçün də məcburi edə bilər.
+        childMode: Boolean(childMode),
+        requirePin: Boolean(childMode) || Boolean(requirePinAsked) || Boolean((await getSettings()).tripPinEnabled),
         promoCode: promoCode ? String(promoCode).toUpperCase() : null,
         pricingSnapshot: priced,
         collectedFees: pendingFees.map((f) => ({ orderId: f.orderId, driverId: f.driverId, amountMinor: f.amountMinor })),
@@ -518,7 +522,7 @@ async function verifyTripPin(orderId, driver, pin) {
 }
 
 /**
- * PIN bu sifarişdə məcburidirmi: sərnişin öz ayarında açıb (order.requirePin) və ya admin hamı üçün açıb.
+ * PIN bu sifarişdə məcburidirmi: uşaq rejimi (order.requirePin) və ya admin hamı üçün açıb.
  * Köhnə sürücü tətbiqi (PIN sahəsi yoxdur) üçün yoxlanış atlanır — belə sifariş ona normalda təklif olunmur
  * (matching), yalnız admin əl ilə təyin edəndə bu hal yarana bilər; səfər "ilişib" qalmasın.
  */
@@ -533,10 +537,10 @@ function pinRequiredFor(order, driver, settings) {
 
 async function startTrip({ orderId, driver, user, pin }) {
   const settings = await getSettings();
-  const head = await Order.findById(orderId).select('requirePin').lean();
+  const head = await Order.findById(orderId).select('requirePin childMode').lean();
   if (pinRequiredFor(head, driver, settings)) await verifyTripPin(orderId, driver, pin);
   const now = new Date();
-  return transitionByDriver({
+  const started = await transitionByDriver({
     orderId,
     driver,
     user,
@@ -552,6 +556,9 @@ async function startTrip({ orderId, driver, user, pin }) {
       order.set('pricingSnapshot.finalPriceMinor', (snap.finalPriceMinor || 0) - prev + w.amountMinor);
     },
   });
+  // Uşaq rejimi: valideynə "maşına mindi"
+  if (head && head.childMode) notifyParent(started, 'started').catch(() => {});
+  return started;
 }
 
 async function arrive({ orderId, driver, user }) {
@@ -645,6 +652,8 @@ async function completeTrip({ orderId, driver, user, early = null }) {
     };
     // Arxa planda (səfərin bitməsini ləngitməsin): dəvət mükafatı və "Evə gedirəm" hədəfinə çatma
     require('./referral.service').rewardAfterTrip(order).catch((e) => console.error('[referral]', e && e.message));
+    // Uşaq rejimi: valideynə "çatdı" / "səfər yolda dayandırıldı"
+    if (order.childMode) notifyParent(order, early ? 'stopped' : 'completed').catch(() => {});
     clearDestinationIfReached(drv, order).catch(() => {});
     realtime.toOrder(order._id, 'trip_completed', donePayload);
     realtime.toCustomer(order.customerId, 'trip_completed', donePayload);
@@ -1077,6 +1086,25 @@ async function rateOrder({ order, customer, score, comment }) {
   }
 }
 
+/**
+ * Uşaq rejimi: valideynə uşağın adı ilə aydın push — maşına mindi / çatdı / səfər yolda dayandırıldı.
+ * (Adi status bildirişləri də gedir; bu, ayrıca xəbərdir.)
+ */
+async function notifyParent(order, kind) {
+  if (!order) return false;
+  const name = (order.passenger && order.passenger.name) || 'Uşağınız';
+  const stops = order.stops || [];
+  const last = stops[stops.length - 1] || {};
+  const dest = last.label || last.address || '';
+  const text = {
+    started: { title: `${name} maşına mindi`, body: dest ? `Səfər başladı: ${dest}. Canlı izləmək üçün toxunun.` : 'Səfər başladı. Canlı izləmək üçün toxunun.' },
+    completed: { title: `${name} çatdı ✅`, body: dest ? `Səfər bitdi: ${dest}` : 'Səfər uğurla bitdi.' },
+    stopped: { title: `${name}: səfər yolda dayandırıldı`, body: 'Sürücü səfəri dayandırdı, yeni sürücü axtarılır. Tətbiqdə yoxlayın və ya ofisə zəng edin.' },
+  }[kind];
+  if (!text) return false;
+  return pushService.sendToCustomer(order.customerId, { ...text, type: 'child_trip', data: { orderId: String(order._id), kind } });
+}
+
 /** "Evə gedirəm": səfərin təyinatı hədəfə 1 km-dən yaxındırsa filtr avtomatik söndürülür (sürücü evə çatıb). */
 async function clearDestinationIfReached(driver, order) {
   const f = driver && driver.destinationFilter;
@@ -1280,6 +1308,7 @@ module.exports = {
   rateCustomer,
   verifyTripPin,
   pinRequiredFor,
+  notifyParent,
   cleanNote,
   cleanOptions,
   ORDER_OPTIONS,

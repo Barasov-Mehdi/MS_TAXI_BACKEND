@@ -30,4 +30,5 @@ module.exports = {
   CustomerSupportMessage: require('./CustomerSupportMessage'),
   SavedPlace: require('./SavedPlace'),
   ScheduledRide: require('./ScheduledRide'),
+  KnownPlace: require('./KnownPlace'),
 };

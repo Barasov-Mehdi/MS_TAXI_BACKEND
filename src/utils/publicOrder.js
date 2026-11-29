@@ -7,7 +7,7 @@ const PICK = [
   '_id', 'customerId', 'driverId', 'status',
   'pickup', 'destination', 'pickupAddress', 'pickupLabel', 'stops',
   'distanceMeters', 'durationMin', 'vehicleType', 'paymentMethod', 'passenger', 'promoCode',
-  'note', 'options', 'tipMinor', 'requirePin',
+  'note', 'options', 'tipMinor', 'requirePin', 'childMode',
   'acceptedAt', 'arrivedAt', 'startedAt', 'completedAt', 'cancelledAt', 'cancelReason', 'cancelledBy',
   'searchDeadlineAt', 'tripMeters', 'stoppedEarly', 'continuedToOrderId', 'continuedFromOrderId',
   'scheduledRideId', 'ratingId', 'version', 'createdAt', 'updatedAt',
@@ -24,7 +24,10 @@ function plain(doc) {
   return typeof doc.toObject === 'function' ? doc.toObject() : doc;
 }
 
-const PIN_VISIBLE = new Set(['DRIVER_ASSIGNED', 'DRIVER_ON_THE_WAY', 'DRIVER_HEADING_TO_CUSTOMER', 'DRIVER_ARRIVED']);
+// Axtarış zamanı da göstərilir: valideyn PIN-i uşağa sürücü təyin olunmazdan əvvəl göndərə bilsin
+const PIN_VISIBLE = new Set([
+  'CREATED', 'SEARCHING_DRIVER', 'DRIVER_ASSIGNED', 'DRIVER_ON_THE_WAY', 'DRIVER_HEADING_TO_CUSTOMER', 'DRIVER_ARRIVED',
+]);
 
 /**
  * Səfər PIN-i yalnız SƏRNİŞİNƏ, ayar açıq olanda və səfər başlamazdan əvvəl göstərilir.

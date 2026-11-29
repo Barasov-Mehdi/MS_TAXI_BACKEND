@@ -157,7 +157,19 @@ function canEnterPin(driver, settings) {
   return (Number(driver.appVersionCode) || 0) >= minCode;
 }
 
-async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false, requiredEquipment = [], dropoff = null, requirePin = false } = {}) {
+/**
+ * Uşaq rejimi: yalnız etibarlı sürücü — reytinq ≥ childModeMinDriverRating və ən azı childModeMinDriverTrips qiymət
+ * (yeni, hələ yoxlanmamış sürücüyə uşaq verilmir).
+ */
+function trustedForChild(driver, settings) {
+  const minRating = Number(settings.childModeMinDriverRating);
+  const minTrips = Number(settings.childModeMinDriverTrips);
+  if (Number.isFinite(minRating) && minRating > 0 && !((driver.ratingAvg || 0) >= minRating)) return false;
+  if (Number.isFinite(minTrips) && minTrips > 0 && !((driver.ratingCount || 0) >= minTrips)) return false;
+  return true;
+}
+
+async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false, requiredEquipment = [], dropoff = null, requirePin = false, childMode = false } = {}) {
   const settings = await getSettings();
   const maxR = settings.maxDriverRadius || 5000;
   const now = new Date();
@@ -201,6 +213,10 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
     }
     if (!hasEquipment(driver, requiredEquipment)) {
       skipped.push({ driverId: String(driver._id), reason: 'NO_EQUIPMENT' });
+      continue;
+    }
+    if (childMode && !trustedForChild(driver, settings)) {
+      skipped.push({ driverId: String(driver._id), reason: 'NOT_TRUSTED_FOR_CHILD', rating: driver.ratingAvg, trips: driver.ratingCount });
       continue;
     }
     if (requirePin && !canEnterPin(driver, settings)) {
@@ -262,6 +278,7 @@ module.exports = {
   fitsDestinationFilter,
   hasEquipment,
   canEnterPin,
+  trustedForChild,
   calculateScore,
   driverCanTakeNewOrder,
   distanceToCurrentDestination,

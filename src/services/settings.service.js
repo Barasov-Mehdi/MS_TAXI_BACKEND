@@ -91,11 +91,17 @@ const DEFAULTS = {
   maxTipMinor: 2000,
 
   // ---- Səfər PIN-i: sürücü "Başlat" üçün sərnişinin dediyi 4 rəqəmli kodu daxil edir ----
-  // Standart: hər sərnişin özü seçir (tətbiq → Parametrlər). tripPinEnabled=true → HAMI üçün məcburi.
+  // Standart: yalnız "Uşaq rejimi" sifarişlərində (valideyn sifarişdə seçir). tripPinEnabled=true → HAMI üçün məcburi.
   tripPinEnabled: false,
   // PIN tələb edən sifarişlər yalnız bu versiyadan (Android versionCode) yeni sürücü tətbiqinə təklif olunur:
   // köhnə tətbiqdə PIN sahəsi yoxdur, səfəri başlada bilməzdi.
   pinMinDriverVersionCode: 13,
+
+  // ---- Uşaq rejimi: valideyn uşağı üçün sifariş verir ----
+  childModeEnabled: true,
+  // Yalnız bu reytinqdən yuxarı və bu qədər səfəri olan sürücülərə təklif olunur
+  childModeMinDriverRating: 4.7,
+  childModeMinDriverTrips: 20,
 
   // ---- "Dostunu dəvət et": dəvət edən və gələn hər biri ilk səfərdən sonra promo kod alır ----
   referralEnabled: true,

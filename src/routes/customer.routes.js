@@ -174,14 +174,8 @@ router.post('/support/read', async (req, res, next) => {
 // Ad, soyad, istifadəçi adı və email sonradan əlavə oluna bilər. İstifadəçi adı boş qala bilməz.
 router.patch('/me', async (req, res, next) => {
   try {
-    const { firstName, lastName, username, email, language, avatarKey, tripPinEnabled } = req.body;
+    const { firstName, lastName, username, email, language, avatarKey } = req.body;
     const user = req.user;
-
-    // Səfər PIN-i (sərnişinin öz seçimi): yeni sifarişlərə tətbiq olunur
-    if (tripPinEnabled !== undefined) {
-      req.customer.tripPinEnabled = tripPinEnabled === true || tripPinEnabled === 'true';
-      await req.customer.save();
-    }
 
     // Tətbiqin dili (push bildirişləri üçün). Yanlış dəyər səssizcə nəzərə alınmır.
     if (language !== undefined && CUSTOMER_LANGUAGES.includes(String(language))) {
@@ -368,6 +362,10 @@ router.post('/orders', blockDuringMaintenance, async (req, res, next) => {
       passenger: req.body.passenger,
       note: req.body.note,
       options: req.body.options,
+      // Uşaq rejimi: valideyn uşağı üçün sifariş verir — PIN məcburi, sürücü "Uşaq sərnişin" görür
+      childMode: req.body.childMode === true || req.body.childMode === 'true',
+      // Təhlükəsizlik kodu: sərnişin bu sifariş üçün özü seçib (istəyə bağlı)
+      requirePin: req.body.requirePin === true || req.body.requirePin === 'true',
       idempotencyKey: req.headers['idempotency-key'] ? String(req.headers['idempotency-key']).slice(0, 100) : undefined,
     });
     ok(res, { order: publicOrder(order) }, {}, 201);

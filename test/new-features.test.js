@@ -218,7 +218,7 @@ describe('Dəvət proqramı', () => {
   });
 });
 
-describe('Sərnişinin öz PIN seçimi', () => {
+describe('Sifarişə görə təhlükəsizlik PIN-i', () => {
   const { canEnterPin } = require('../src/services/matching.service');
   const st = { tripPinEnabled: false, pinMinDriverVersionCode: 13 };
   test('standart: PIN tələb olunmur', () => {
@@ -242,5 +242,39 @@ describe('Sərnişinin öz PIN seçimi', () => {
     const o = { _id: 'o1', status: 'DRIVER_ASSIGNED', startPin: '1234', pricingSnapshot: {} };
     expect(withTripPin({ ...o, requirePin: true }, publicOrder(o), false).startPin).toBe('1234');
     expect(withTripPin({ ...o, requirePin: false }, publicOrder(o), false).startPin).toBeUndefined();
+  });
+});
+
+describe('Uşaq rejimi', () => {
+  test('PIN axtarış zamanı da görünür (valideyn əvvəlcədən göndərsin), cavabda childMode var', () => {
+    const o = { _id: 'o1', status: 'SEARCHING_DRIVER', startPin: '5555', requirePin: true, childMode: true, pricingSnapshot: {} };
+    const out = withTripPin(o, publicOrder(o), false);
+    expect(out.startPin).toBe('5555');
+    expect(out.childMode).toBe(true);
+  });
+  test('səfər başlayandan sonra PIN göstərilmir', () => {
+    const o = { _id: 'o1', status: 'TRIP_STARTED', startPin: '5555', requirePin: true, childMode: true, pricingSnapshot: {} };
+    expect(withTripPin(o, publicOrder(o), false).startPin).toBeUndefined();
+  });
+  test('uşaq rejimi PIN-i məcburi edir', () => {
+    expect(orderService.pinRequiredFor({ requirePin: true }, { appVersionCode: 13 }, { pinMinDriverVersionCode: 13 })).toBe(true);
+  });
+});
+
+describe('Uşaq rejimi: əlavə tədbirlər', () => {
+  const { trustedForChild } = require('../src/services/matching.service');
+  const st = { childModeMinDriverRating: 4.7, childModeMinDriverTrips: 20 };
+  test('yalnız yüksək reytinqli və təcrübəli sürücü', () => {
+    expect(trustedForChild({ ratingAvg: 4.9, ratingCount: 50 }, st)).toBe(true);
+    expect(trustedForChild({ ratingAvg: 4.5, ratingCount: 50 }, st)).toBe(false);
+    expect(trustedForChild({ ratingAvg: 5, ratingCount: 3 }, st)).toBe(false); // yeni sürücü
+  });
+  test('həddlər 0 → filtr yoxdur', () => {
+    expect(trustedForChild({ ratingAvg: 3, ratingCount: 0 }, { childModeMinDriverRating: 0, childModeMinDriverTrips: 0 })).toBe(true);
+  });
+  test('valideynə uşağın adı ilə bildiriş gedir', async () => {
+    mockPush.sendToCustomer.mockResolvedValue(true);
+    await orderService.notifyParent({ _id: 'o1', customerId: 'c1', passenger: { name: 'Əli' }, stops: [{ label: 'Məktəb' }] }, 'completed');
+    expect(mockPush.sendToCustomer).toHaveBeenCalledWith('c1', expect.objectContaining({ title: 'Əli çatdı ✅', body: 'Səfər bitdi: Məktəb', type: 'child_trip' }));
   });
 });
