@@ -133,6 +133,54 @@ async function search(query, near, { limit = 10 } = {}) {
   return out.map((s) => toClient(s.p, s.distanceM, s.score));
 }
 
+// ------------------------------------------------------------------ reverse
+
+// Nöqtənin ünvanı: hansı növ, hansı məsafəyə qədər qəbul olunur (prioritet sırası ilə)
+const REVERSE_RULES = [
+  { kind: 'address', maxM: 35 },
+  { kind: 'poi', maxM: 30 },
+  { kind: 'street', maxM: 120 },
+  { kind: 'address', maxM: 80 },
+  { kind: 'poi', maxM: 60 },
+];
+const REVERSE_MAX_M = 120;
+
+/**
+ * GPS nöqtəsinin ünvanı öz bazadan. Yaxında uyğun yer yoxdursa null (tətbiq Mapbox-a müraciət edir).
+ * Qaytarılan koordinat həmişə nöqtənin özüdür (tapılan binanınkı yox).
+ * @returns {Promise<{label:string,address:string,lat:number,lng:number,kind:string,distanceM:number}|null>}
+ */
+async function reverse(pt) {
+  const rows = await KnownPlace.aggregate([
+    {
+      $geoNear: {
+        near: { type: 'Point', coordinates: [pt.lng, pt.lat] },
+        distanceField: 'distanceM',
+        maxDistance: REVERSE_MAX_M,
+        spherical: true,
+        query: { active: true, kind: { $in: ['address', 'poi', 'street'] } },
+      },
+    },
+    { $limit: 30 },
+    { $project: { name: 1, address: 1, kind: 1, distanceM: 1 } },
+  ]);
+  for (const rule of REVERSE_RULES) {
+    const hit = rows.find((r) => r.kind === rule.kind && r.distanceM <= rule.maxM);
+    if (hit) {
+      const full = [hit.name, hit.address].filter(Boolean).join(', ');
+      return {
+        label: hit.name,
+        address: full,
+        lat: pt.lat,
+        lng: pt.lng,
+        kind: hit.kind,
+        distanceM: Math.round(hit.distanceM),
+      };
+    }
+  }
+  return null;
+}
+
 // ------------------------------------------------------------------ admin
 
 function cleanInput(body, { partial = false } = {}) {
@@ -211,4 +259,4 @@ async function adminRemove(id) {
   return { id, deleted: true };
 }
 
-module.exports = { search, adminList, adminCreate, adminUpdate, adminRemove, validPoint, textScore };
+module.exports = { search, reverse, adminList, adminCreate, adminUpdate, adminRemove, validPoint, textScore };

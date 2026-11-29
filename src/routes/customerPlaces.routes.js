@@ -4,6 +4,7 @@
  *   /customers/places/:id       PATCH, DELETE
  *   /customers/places/:id/use   POST            ünvan istifadə olundu (axtarışda yuxarı çıxır)
  *   /customers/places/search    GET             öz ünvan bazasında axtarış (OSM + admin yerləri)
+ *   /customers/places/reverse   GET             GPS nöqtəsinin ünvanı öz bazadan
  *   /customers/scheduled-rides      GET, POST   planlı (avtomatik) sifarişlər
  *   /customers/scheduled-rides/:id  PATCH, DELETE
  */
@@ -31,6 +32,16 @@ placesRouter.get('/search', async (req, res, next) => {
     const near = knownPlaces.validPoint(req.query.lat, req.query.lng);
     const limit = Math.max(1, Math.min(20, Number(req.query.limit) || 10));
     ok(res, { results: await knownPlaces.search(q, near, { limit }) });
+  } catch (e) { next(e); }
+});
+
+// GPS nöqtəsinin ünvanı öz bazadan: { place: {label, address, lat, lng, kind, distanceM} | null }
+//   GET /customers/places/reverse?lat=41.63&lng=46.64
+placesRouter.get('/reverse', async (req, res, next) => {
+  try {
+    const pt = knownPlaces.validPoint(req.query.lat, req.query.lng);
+    if (!pt) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
+    ok(res, { place: await knownPlaces.reverse(pt) });
   } catch (e) { next(e); }
 });
 

@@ -1,5 +1,6 @@
 /** Öz ünvan bazası: OSM çevirmə qaydaları və axtarış sıralaması. */
 const mockPlaces = [];
+const mockNear = [];
 
 jest.mock('../src/models', () => {
   const matches = (doc, filter) =>
@@ -17,6 +18,7 @@ jest.mock('../src/models', () => {
   return {
     KnownPlace: {
       find: jest.fn((filter) => query(mockPlaces.filter((d) => matches(d, filter)))),
+      aggregate: jest.fn(async () => mockNear.slice()),
     },
   };
 });
@@ -105,4 +107,34 @@ test('OSM: aptekin ünvanı və axtarış sözləri (kateqoriya adı ilə)', () 
 test('admin: koordinatsız və ya adsız yer qəbul edilmir', async () => {
   await expect(svc.adminCreate({ name: '', lat: 41, lng: 46 })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   await expect(svc.adminCreate({ name: 'Kafe', lat: 'x', lng: 46 })).rejects.toMatchObject({ code: 'INVALID_LOCATION' });
+});
+
+test('OSM: şəhərə yanındakı məhəllə, kəndə qonşu kənd ünvan kimi yazılmır', () => {
+  const grid = osm.buildSettlementIndex([
+    { name: 'Naxçıvan', place: 'city', lat: 39.2175, lng: 45.407 },
+    { name: 'Əliabad', place: 'village', lat: 39.218, lng: 45.408 },
+    { name: 'Car', place: 'village', lat: 41.605, lng: 46.61 },
+  ]);
+  const at = (kind, name, lat, lng) => osm.buildAddress({ kind, name, tags: {} }, osm.nearestSettlements(grid, lat, lng));
+  expect(at('city', 'Naxçıvan', 39.2175, 45.407)).toBe('');
+  expect(at('village', 'Əliabad', 39.218, 45.408)).toBe('Naxçıvan');
+  expect(at('village', 'Mazıx', 41.606, 46.611)).toBe('');
+  expect(at('poi', 'Aptek', 39.2181, 45.4081)).toBe('Əliabad, Naxçıvan');
+});
+
+test('reverse: 35 m-də ev ünvanı → ev ünvanı; yalnız küçə → küçə; heç nə → null', async () => {
+  const pt = { lat: 41.631, lng: 46.643 };
+  mockNear.length = 0;
+  mockNear.push(
+    { name: 'Nizami küçəsi', address: 'Zaqatala', kind: 'street', distanceM: 20 },
+    { name: 'Nizami küçəsi 5', address: 'Zaqatala', kind: 'address', distanceM: 30 },
+  );
+  expect(await svc.reverse(pt)).toEqual({
+    label: 'Nizami küçəsi 5', address: 'Nizami küçəsi 5, Zaqatala', lat: 41.631, lng: 46.643, kind: 'address', distanceM: 30,
+  });
+  mockNear.splice(1, 1);
+  expect((await svc.reverse(pt)).label).toBe('Nizami küçəsi');
+  mockNear.length = 0;
+  mockNear.push({ name: 'Uzaq ev 1', address: '', kind: 'address', distanceM: 110 });
+  expect(await svc.reverse(pt)).toBeNull();
 });
