@@ -1,6 +1,7 @@
 /** Öz ünvan bazası: OSM çevirmə qaydaları və axtarış sıralaması. */
 const mockPlaces = [];
 const mockNear = [];
+const mockSettlements = [];
 
 jest.mock('../src/models', () => {
   const matches = (doc, filter) =>
@@ -18,7 +19,7 @@ jest.mock('../src/models', () => {
   return {
     KnownPlace: {
       find: jest.fn((filter) => query(mockPlaces.filter((d) => matches(d, filter)))),
-      aggregate: jest.fn(async () => mockNear.slice()),
+      aggregate: jest.fn(async (pipe) => (pipe[0].$geoNear.query.kind.$in.includes('village') ? mockSettlements.slice() : mockNear.slice())),
     },
   };
 });
@@ -136,5 +137,19 @@ test('reverse: 35 m-də ev ünvanı → ev ünvanı; yalnız küçə → küçə
   expect((await svc.reverse(pt)).label).toBe('Nizami küçəsi');
   mockNear.length = 0;
   mockNear.push({ name: 'Uzaq ev 1', address: '', kind: 'address', distanceM: 110 });
+  mockSettlements.length = 0;
   expect(await svc.reverse(pt)).toBeNull();
+});
+
+test('reverse: kənddə küçə yoxdur → kəndin adı ("Yuxarı Tala, Zaqatala"); kənd uzaqdırsa → şəhər', async () => {
+  const pt = { lat: 41.66, lng: 46.6 };
+  mockNear.length = 0;
+  mockSettlements.length = 0;
+  mockSettlements.push(
+    { name: 'Yuxarı Tala', address: 'Zaqatala', kind: 'village', distanceM: 900 },
+    { name: 'Zaqatala', address: '', kind: 'city', distanceM: 6000 },
+  );
+  expect(await svc.reverse(pt)).toMatchObject({ label: 'Yuxarı Tala', address: 'Yuxarı Tala, Zaqatala', lat: 41.66, lng: 46.6 });
+  mockSettlements[0].distanceM = 4500;
+  expect((await svc.reverse(pt)).label).toBe('Zaqatala');
 });

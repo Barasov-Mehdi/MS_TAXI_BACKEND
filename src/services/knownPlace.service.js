@@ -256,6 +256,7 @@ async function adminUpdate(id, body) {
   if (!place) throw new AppError('PLACE_NOT_FOUND', 'Yer tapılmadı', 404);
   const data = cleanInput(body || {}, { partial: true });
   Object.assign(place, data);
+  if (place.source === 'osm') place.edited = true;
   // OSM yerində alternativ adlar tokenlərdə qalsın: yalnız yeni sözlər əlavə olunur
   const fresh = tokensOf(place.name, place.address);
   place.tokens = place.source === 'osm' ? [...new Set([...(place.tokens || []), ...fresh])] : fresh;

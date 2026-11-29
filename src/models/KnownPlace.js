@@ -30,6 +30,8 @@ const knownPlaceSchema = new mongoose.Schema(
     // Sıralama: böyük şəhər, məşhur məkan yuxarı çıxır; admin əl ilə artıra bilər
     rank: { type: Number, default: 0 },
     active: { type: Boolean, default: true },
+    // Admin OSM yerini redaktə edib: növbəti importda üzərinə yazılmır və silinmir
+    edited: { type: Boolean, default: false },
     importedAt: { type: Date, default: null },
   },
   { timestamps: true }

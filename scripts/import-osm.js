@@ -9,7 +9,7 @@
  *
  * MONGODB_URI .env-dən götürülür (Heroku bazasına yazmaq üçün onun URI-ni .env-ə qoyun).
  * Təkrar işə salmaq təhlükəsizdir: yerlər osmId ilə yenilənir, OSM-dən silinmiş yerlər bazadan da silinir.
- * Admin-in deaktiv etdiyi OSM yeri deaktiv qalır, admin-in əlavə etdiyi yerlərə toxunulmur.
+ * Admin-in deaktiv və ya redaktə etdiyi OSM yeri olduğu kimi qalır, admin-in əlavə etdiyi yerlərə toxunulmur.
  *
  * Fayl iki dəfə oxunur (əvvəl yollar, sonra nöqtələr): yaddaşda yalnız lazım olan nöqtələr saxlanılır.
  * Lisenziya: © OpenStreetMap contributors (ODbL) — tətbiqdə göstərilməlidir.
@@ -113,7 +113,8 @@ async function collect() {
   return features.map((f) => osm.toKnownPlace(f, osm.buildAddress(f, osm.nearestSettlements(grid, f.lat, f.lng))));
 }
 
-async function write(places) {
+async function write(input) {
+  let places = input;
   const mongoose = require('mongoose');
   const config = require('../src/config');
   const { KnownPlace } = require('../src/models');
@@ -121,6 +122,10 @@ async function write(places) {
   await KnownPlace.syncIndexes().catch((e) => console.warn('[osm] indeks:', e.message));
 
   const runAt = new Date();
+  // Admin-in redaktə etdiyi OSM yerləri toxunulmaz qalır
+  const edited = new Set((await KnownPlace.find({ source: 'osm', edited: true }).select('osmId').lean()).map((d) => d.osmId));
+  if (edited.size) console.log(`[osm] admin redaktə etdiyi ${edited.size} yer saxlanılır`);
+  places = places.filter((p) => !edited.has(p.osmId));
   const BATCH = 1000;
   let done = 0;
   for (let i = 0; i < places.length; i += BATCH) {
@@ -140,7 +145,7 @@ async function write(places) {
     if (done % 20000 < BATCH) console.log(`[osm] yazıldı: ${done}/${places.length}`);
   }
   // OSM-dən silinmiş (bu importda gəlməyən) köhnə yerlər
-  const removed = await KnownPlace.deleteMany({ source: 'osm', importedAt: { $lt: runAt } });
+  const removed = await KnownPlace.deleteMany({ source: 'osm', edited: { $ne: true }, importedAt: { $lt: runAt } });
   console.log(`[osm] hazırdır: ${places.length} yer yazıldı, ${removed.deletedCount || 0} köhnə yer silindi`);
   await mongoose.disconnect();
 }

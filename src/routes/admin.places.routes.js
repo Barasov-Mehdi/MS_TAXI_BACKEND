@@ -2,6 +2,7 @@
  * Admin paneli — öz ünvan bazası (KnownPlace).
  *
  *  GET    /admin/known-places?q=&source=osm|admin&page=1&limit=50   siyahı / axtarış
+ *  GET    /admin/known-places/reverse?lat=&lng=   nöqtə yoxlaması (sərnişin burada hansı ünvanı görər)
  *  POST   /admin/known-places          { name, address?, kind?, category?, lat, lng, rank? }   yeni yer
  *  PATCH  /admin/known-places/:id      eyni sahələr + active                                   redaktə
  *  DELETE /admin/known-places/:id      admin yeri silinir, OSM yeri deaktiv edilir
@@ -11,7 +12,7 @@
  */
 const router = require('express').Router();
 const { authenticate, requireRoles } = require('../middleware/auth');
-const { ok } = require('../utils/errors');
+const { ok, AppError } = require('../utils/errors');
 const { AuditLog } = require('../models');
 const knownPlaces = require('../services/knownPlace.service');
 
@@ -27,6 +28,15 @@ const audit = (req, action, entityId, newValue) =>
     newValue,
     ip: req.ip,
   }).catch(() => {});
+
+// Nöqtə yoxlaması: sərnişin bu nöqtədə olsa, tətbiqdə hansı ünvan görünəcək (öz bazadan; null → Mapbox)
+router.get('/reverse', async (req, res, next) => {
+  try {
+    const pt = knownPlaces.validPoint(req.query.lat, req.query.lng);
+    if (!pt) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
+    ok(res, { place: await knownPlaces.reverse(pt) });
+  } catch (e) { next(e); }
+});
 
 router.get('/', async (req, res, next) => {
   try {
