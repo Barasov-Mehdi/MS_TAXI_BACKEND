@@ -144,6 +144,8 @@ const REVERSE_RULES = [
   { kind: 'poi', maxM: 60 },
 ];
 const REVERSE_MAX_M = 120;
+// Küçə tapılmayanda: kənd / məhəllə / şəhər mərkəzinə qədər maksimum məsafə
+const SETTLEMENT_MAX_M = { village: 3000, district: 2000, city: 10000 };
 
 /**
  * GPS nöqtəsinin ünvanı öz bazadan. Yaxında uyğun yer yoxdursa null (tətbiq Mapbox-a müraciət edir).
@@ -164,21 +166,37 @@ async function reverse(pt) {
     { $limit: 30 },
     { $project: { name: 1, address: 1, kind: 1, distanceM: 1 } },
   ]);
+  const asResult = (hit) => ({
+    label: hit.name,
+    address: [hit.name, hit.address].filter(Boolean).join(', '),
+    lat: pt.lat,
+    lng: pt.lng,
+    kind: hit.kind,
+    distanceM: Math.round(hit.distanceM),
+  });
   for (const rule of REVERSE_RULES) {
     const hit = rows.find((r) => r.kind === rule.kind && r.distanceM <= rule.maxM);
-    if (hit) {
-      const full = [hit.name, hit.address].filter(Boolean).join(', ');
-      return {
-        label: hit.name,
-        address: full,
-        lat: pt.lat,
-        lng: pt.lng,
-        kind: hit.kind,
-        distanceM: Math.round(hit.distanceM),
-      };
-    }
+    if (hit) return asResult(hit);
   }
-  return null;
+
+  // Yaxında küçə / ünvan yoxdursa (kəndlərdə OSM-də çox vaxt olmur): ən yaxın kənd / məhəllə, sonra şəhər
+  const settlements = await KnownPlace.aggregate([
+    {
+      $geoNear: {
+        near: { type: 'Point', coordinates: [pt.lng, pt.lat] },
+        distanceField: 'distanceM',
+        maxDistance: SETTLEMENT_MAX_M.city,
+        spherical: true,
+        query: { active: true, kind: { $in: ['village', 'district', 'city'] } },
+      },
+    },
+    { $limit: 10 },
+    { $project: { name: 1, address: 1, kind: 1, distanceM: 1 } },
+  ]);
+  const local = settlements.find((r) => r.kind !== 'city' && r.distanceM <= SETTLEMENT_MAX_M[r.kind]);
+  if (local) return asResult(local);
+  const city = settlements.find((r) => r.kind === 'city');
+  return city ? asResult(city) : null;
 }
 
 // ------------------------------------------------------------------ admin
