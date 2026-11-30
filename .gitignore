@@ -15,3 +15,7 @@ HEROKU VARS.txt
 !.env.example
 *service-account*.json
 firebase-service-account.json
+
+# Yük testi çıxışları
+scripts/loadtest/accounts.json
+scripts/loadtest/results/

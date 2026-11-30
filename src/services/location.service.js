@@ -26,6 +26,35 @@ function parseCoordinates(payload) {
   return { latitude, longitude };
 }
 
+/**
+ * Konum yazısının maksimum gözləmə müddəti. Yük testi: səfərdəki sürücünün konum yeniləməsi həmin sürücünü dəyişən
+ * transaction (qəbul / səfəri bitir) bitənə qədər WriteConflict ilə təkrar-təkrar gözləyirdi (orta ~4 san, 100+
+ * toqquşma). Yüzlərlə belə yazı Mongo bağlantı hovuzunu doldururdu, transaction-ın özü isə bağlantı gözləyirdi →
+ * qarşılıqlı kilid, bütün sorğular 15 san timeout. Konum hər 8–15 san yenidən gəlir: gecikən yazını atmaq təhlükəsizdir.
+ */
+const LOCATION_WRITE_MAX_MS = Number(process.env.LOCATION_WRITE_MAX_MS || 1000);
+let skippedWrites = 0;
+let lastSkipLogAt = 0;
+function isWriteTimeout(e) {
+  return !!e && (e.code === 50 || e.codeName === 'MaxTimeMSExpired' || e.code === 112 || e.codeName === 'WriteConflict');
+}
+/** Yazı vaxtında bitmədisə atılır (false qaytarır), digər xətalar ötürülür. */
+async function boundedWrite(query) {
+  try {
+    await (query && typeof query.maxTimeMS === 'function' ? query.maxTimeMS(LOCATION_WRITE_MAX_MS) : query);
+    return true;
+  } catch (e) {
+    if (!isWriteTimeout(e)) throw e;
+    skippedWrites += 1;
+    const now = Date.now();
+    if (now - lastSkipLogAt > 60_000) {
+      lastSkipLogAt = now;
+      console.warn(`[location] ${skippedWrites} konum yazısı ${LOCATION_WRITE_MAX_MS} ms-də bitmədiyi üçün atıldı (toqquşma)`);
+    }
+    return false;
+  }
+}
+
 const MAX_FIX_AGE_MS = 60 * 60 * 1000;
 const finiteOrNull = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -49,7 +78,7 @@ async function updateDriverLocation(driver, payload) {
   // əks halda sürücü tətbiq açıq olduğu halda 45 san sonra offline edilirdi.
   const touchAlive = async () => {
     const t = new Date();
-    await Driver.updateOne({ _id: driver._id }, { $set: { locationUpdatedAt: t } });
+    await boundedWrite(Driver.updateOne({ _id: driver._id }, { $set: { locationUpdatedAt: t } }));
     driver.locationUpdatedAt = t;
     return driver;
   };
@@ -65,7 +94,7 @@ async function updateDriverLocation(driver, payload) {
   const fixAt = new Date(now.getTime() - fixAgeMs);
   const prevCoords = driver.location && driver.location.coordinates;
   // Atomik yeniləmə: tam sənədi save() etmirik ki, paralel dəyişikliklər (currentOrderId, isOnline) üstünə yazılmasın.
-  await Driver.updateOne(
+  await boundedWrite(Driver.updateOne(
     { _id: driver._id },
     {
       $set: {
@@ -75,7 +104,7 @@ async function updateDriverLocation(driver, payload) {
         locationFixAt: fixAt,
       },
     }
-  );
+  ));
   driver.location = point(longitude, latitude);
   driver.locationMeta = { accuracy, heading, speed, timestamp: ts };
   driver.locationUpdatedAt = now;
@@ -90,7 +119,7 @@ async function updateDriverLocation(driver, payload) {
     if (order && order.status === 'TRIP_STARTED' && prevCoords && !(prevCoords[0] === 0 && prevCoords[1] === 0)) {
       const step = haversineMeters(prevCoords[1], prevCoords[0], latitude, longitude);
       if (step >= 5 && step <= 2000 && (accuracy == null || accuracy <= 50)) {
-        await Order.updateOne({ _id: order._id, status: 'TRIP_STARTED' }, { $inc: { tripMeters: Math.round(step) } });
+        await boundedWrite(Order.updateOne({ _id: order._id, status: 'TRIP_STARTED' }, { $inc: { tripMeters: Math.round(step) } }));
       }
     }
     if (order) {
@@ -119,7 +148,7 @@ async function updateCustomerLocation(customer, payload) {
   const locationUpdatedAt = new Date();
   // Atomik yeniləmə: tam sənədi save() etmirik (həm daha yüngül, həm də paralel dəyişikliklərin üstünə yazmır).
   // customer həm mongoose sənədi (REST), həm də lean obyekt (soket) ola bilər.
-  await Customer.updateOne({ _id: customer._id }, { $set: { location, locationUpdatedAt } });
+  await boundedWrite(Customer.updateOne({ _id: customer._id }, { $set: { location, locationUpdatedAt } }));
   customer.location = location;
   customer.locationUpdatedAt = locationUpdatedAt;
   return customer;
