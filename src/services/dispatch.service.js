@@ -23,6 +23,7 @@ const promoService = require('./promo.service');
 const realtime = require('../websocket/emitter');
 const pushService = require('./push.service');
 const { haversineMeters } = require('../utils/geo');
+const live = require('./liveLocation.service');
 
 const DEFAULT_OFFER_SECONDS = 20;
 const DEFAULT_DISPATCH_TIMEOUT_SECONDS = 180;
@@ -161,6 +162,7 @@ async function getPendingOfferForDriver(driver) {
     offerExpiresAt: { $gt: now },
   }).lean();
   if (!order) return null;
+  await live.overlayOne(driver);
   const [dlng, dlat] = (driver.location && driver.location.coordinates) || [0, 0];
   const [plng, plat] = order.pickup.coordinates;
   return buildOfferPayload(order, {
@@ -389,7 +391,28 @@ async function expireOrder(orderId, reason = 'NO_DRIVER_ACCEPTED') {
  * Worker tick: vaxtı çatmış sifarişləri işləyir (təklif bitib, təkrar cəhd vaxtıdır, ya da ümumi müddət bitib).
  * Dispatch sahələri olmayan köhnə sifarişlər də (dispatchDueAt boş) tutulur. Ən köhnələr əvvəl işlənir.
  */
-async function processDueOrders({ batchSize = 100 } = {}) {
+/**
+ * Sifarişi bu instansiya üçün qısa müddətə "sahiblənir" (çox instansiya rejimi). Bir neçə server eyni anda
+ * vaxtı çatmış sifarişləri götürəndə hər sifarişi yalnız biri emal edir; dispatchSeq (optimistic lock) əlavə qorumadır.
+ */
+const DISPATCH_CLAIM_MS = Number(process.env.DISPATCH_CLAIM_MS || 2000);
+async function claimDueOrder(orderId, now) {
+  const res = await Order.updateOne(
+    {
+      _id: orderId,
+      status: OrderStatus.SEARCHING_DRIVER,
+      $or: [{ dispatchClaimUntil: null }, { dispatchClaimUntil: { $lte: now } }],
+    },
+    { $set: { dispatchClaimUntil: new Date(now.getTime() + DISPATCH_CLAIM_MS) } }
+  );
+  return (res.modifiedCount !== undefined ? res.modifiedCount : res.nModified) === 1;
+}
+
+/**
+ * claim: true → çox instansiya rejimi (hər server dövrü işlədir, sifarişlər atomik bölüşdürülür).
+ * false → köhnə rejim (yalnız lider instansiya işlədir).
+ */
+async function processDueOrders({ batchSize = 100, claim = false } = {}) {
   const now = new Date();
   const due = await Order.find({
     status: OrderStatus.SEARCHING_DRIVER,
@@ -400,12 +423,21 @@ async function processDueOrders({ batchSize = 100 } = {}) {
     .limit(batchSize)
     .lean();
 
+  // Çox instansiyada hamı eyni siyahını alır: qarışdırırıq ki, serverlər eyni sifariş üstündə yarışmasın
+  if (claim) {
+    for (let i = due.length - 1; i > 0; i -= 1) {
+      const k = Math.floor(Math.random() * (i + 1));
+      [due[i], due[k]] = [due[k], due[i]];
+    }
+  }
+
   let processed = 0;
   for (let i = 0; i < due.length; i += PROCESS_CONCURRENCY) {
     const chunk = due.slice(i, i + PROCESS_CONCURRENCY);
     await Promise.all(
       chunk.map(async ({ _id }) => {
         try {
+          if (claim && !(await claimDueOrder(_id, now))) return;
           await advanceOffer(_id, { reason: 'TIMEOUT', onlyIfDue: true });
           processed += 1;
         } catch (e) {
@@ -434,13 +466,24 @@ async function sweepStaleDrivers() {
     .lean();
   if (!stale.length) return 0;
 
-  const ids = stale.map((d) => d._id);
+  let ids = stale.map((d) => d._id);
+  // Canlı konum Redis-dədirsə Mongo-dakı locationUpdatedAt ~30 san gecikə bilər: Redis-də canlı olanlar offline edilmir
+  if (live.ready()) {
+    try {
+      const alive = await live.aliveSince(ids.map(String), cutoff.getTime());
+      ids = ids.filter((id) => !alive.has(String(id)));
+    } catch (_) {
+      return 0; // Redis cavab vermir: bu dövrdə heç kəsi offline etmirik (səhvən offline etməkdən yaxşıdır)
+    }
+    if (!ids.length) return 0;
+  }
   await Driver.updateMany(
     { _id: { $in: ids }, isOnline: true, currentOrderId: null, locationUpdatedAt: { $lt: cutoff } },
     { $set: { isOnline: false, onlineSince: null } }
   );
   console.log(`[sweep] mövqe köhnəldiyi üçün offline edildi: ${ids.map(String).join(', ')} (limit ${settings.driverLocationStaleSeconds || 45} san)`);
   for (const id of ids) {
+    live.remove(id).catch(() => {});
     // Tətbiq "Onlayn" göstərməkdə qalmasın: sürücüyə dərhal xəbər verilir.
     realtime.toDriver(id, 'driver_offline', { reason: 'STALE_LOCATION' });
     await advanceOffersOfDriver(id, 'DRIVER_OFFLINE').catch((e) => logError('stale advance failed', e));

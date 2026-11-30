@@ -20,6 +20,7 @@ const promoService = require('./promo.service');
 const { getSettings } = require('./settings.service');
 const realtime = require('../websocket/emitter');
 const adminFeed = require('../websocket/adminFeed');
+const live = require('./liveLocation.service');
 
 const MAX_STOPS = 4;
 const BEFORE_TRIP = new Set([
@@ -62,6 +63,13 @@ function traveledMeters(order, here) {
 
 async function driverPosition(order) {
   if (!order.driverId) return null;
+  // Canlı konum (Redis) varsa o istifadə olunur: Mongo-dakı konum ~30 san gecikə bilər
+  if (live.ready()) {
+    try {
+      const l = await live.get(order.driverId);
+      if (l && !(l.lat === 0 && l.lng === 0)) return { lat: l.lat, lng: l.lng };
+    } catch (_) { /* Mongo */ }
+  }
   const d = await Driver.findById(order.driverId).select('location').lean();
   const c = d && d.location && d.location.coordinates;
   if (!c || (c[0] === 0 && c[1] === 0)) return null;
@@ -108,6 +116,9 @@ async function computeRouteChange({ order, stops: rawStops, distanceMeters, dura
   let from = pickup;
   if (order.status === OrderStatus.TRIP_STARTED) {
     from = (await driverPosition(order)) || pickup;
+    // Redis-də toplanmış odometr əvvəlcə Mongo-ya köçürülür ki, gedilən yol dəqiq olsun
+    const moved = await live.flushTripMeters(order._id);
+    if (moved) order.tripMeters = (Number(order.tripMeters) || 0) + moved;
     traveled = traveledMeters(order, from);
     elapsedMin = order.startedAt ? Math.max(0, (Date.now() - new Date(order.startedAt).getTime()) / 60000) : 0;
   }

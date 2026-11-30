@@ -10,7 +10,10 @@ const fs = require('fs');
 const { io } = require('socket.io-client');
 const jwt = require('jsonwebtoken');
 
-const API = process.env.API || 'http://127.0.0.1:3000';
+// Bir neçə server: API=http://host1,http://host2 → sürücülər və müştərilər növbə ilə bölünür (müştəri sürücüdən
+// fərqli serverə düşür: serverlər arası soket mesajlaşması da yoxlanılır)
+const APIS = (process.env.API || 'http://127.0.0.1:3000').split(',').map((x) => x.trim()).filter(Boolean);
+const API = APIS[0];
 const SECRET = process.env.ACCESS_SECRET;
 const DRIVERS = Number(process.env.DRIVERS || 500);
 const OPEN_CUSTOMERS = Number(process.env.OPEN_CUSTOMERS || 2000);
@@ -29,16 +32,16 @@ const tok = (sub, role, sid) => jwt.sign(sid ? { sub, role, sid } : { sub, role 
 // ---------- metrikalar ----------
 const lat = {}; // ad -> [ms]
 const errs = {}; // ad:kod -> say
-const counters = { ordersCreated: 0, offers: 0, accepted: 0, completed: 0, orderCreateFail: 0, noCustomer: 0, sockErr: 0, disconnects: 0 };
+const counters = { custSawDriverLocation: 0, custSawStatus: 0, ordersCreated: 0, offers: 0, accepted: 0, completed: 0, orderCreateFail: 0, noCustomer: 0, sockErr: 0, disconnects: 0 };
 const rec = (name, ms) => (lat[name] || (lat[name] = [])).push(ms);
 const err = (name, code) => { const k = `${name}:${code}`; errs[k] = (errs[k] || 0) + 1; };
 const orderCreatedAt = new Map();
 const offerSeenAt = new Map(); // təklif POST cavabından əvvəl gələ bilər
 
-async function api(name, method, url, token, body) {
+async function api(name, method, url, token, body, base = API) {
   const t = performance.now();
   try {
-    const res = await fetch(API + url, {
+    const res = await fetch(base + url, {
       method,
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: body ? JSON.stringify(body) : undefined,
@@ -55,8 +58,8 @@ async function api(name, method, url, token, body) {
   }
 }
 
-function connect(token) {
-  return io(API, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 2000, timeout: 20000 });
+function connect(token, base = API) {
+  return io(base, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 2000, timeout: 20000 });
 }
 
 // ---------- sürücülər ----------
@@ -67,9 +70,10 @@ class SimDriver {
     this.lng = CENTER.lng + rnd(0.08);
     this.busy = false;
     this.i = i;
+    this.base = APIS[i % APIS.length];
   }
   start() {
-    this.s = connect(this.token);
+    this.s = connect(this.token, this.base);
     this.s.on('connect_error', () => counters.sockErr++);
     this.s.on('disconnect', (r) => { if (!stopping) counters.disconnects++; });
     this.s.on('new_order', (p) => this.onOffer(p));
@@ -100,16 +104,16 @@ class SimDriver {
     if (this.busy) return;
     this.busy = true;
     await sleep(1000 + Math.random() * 1500);
-    const a = await api('POST /drivers/orders/:id/accept', 'POST', `/drivers/orders/${id}/accept`, this.token, {});
+    const a = await api('POST /drivers/orders/:id/accept', 'POST', `/drivers/orders/${id}/accept`, this.token, {}, this.base);
     if (!a.ok) { this.busy = false; return; }
     counters.accepted++;
     if (c0) rec('sifariş → qəbul', performance.now() - c0);
     await sleep(3000);
-    await api('POST /drivers/orders/:id/arrive', 'POST', `/drivers/orders/${id}/arrive`, this.token, {});
+    await api('POST /drivers/orders/:id/arrive', 'POST', `/drivers/orders/${id}/arrive`, this.token, {}, this.base);
     await sleep(2000);
-    await api('POST /drivers/orders/:id/start', 'POST', `/drivers/orders/${id}/start`, this.token, {});
+    await api('POST /drivers/orders/:id/start', 'POST', `/drivers/orders/${id}/start`, this.token, {}, this.base);
     await sleep(TRIP_S * 1000);
-    const c = await api('POST /drivers/orders/:id/complete', 'POST', `/drivers/orders/${id}/complete`, this.token, {});
+    const c = await api('POST /drivers/orders/:id/complete', 'POST', `/drivers/orders/${id}/complete`, this.token, {}, this.base);
     if (c.ok) counters.completed++;
     orderCreatedAt.delete(id);
     this.busy = false;
@@ -117,10 +121,10 @@ class SimDriver {
 }
 
 // ---------- müştərilər ----------
-const freeCustomers = acc.customers.map((c) => ({ id: c.id, token: tok(c.id, 'CUSTOMER') }));
+const freeCustomers = acc.customers.map((c, i) => ({ id: c.id, token: tok(c.id, 'CUSTOMER'), base: APIS[(i + 1) % APIS.length] }));
 const openSockets = [];
-function openCustomer(c) {
-  const s = connect(c.token);
+function openCustomer(c, i) {
+  const s = connect(c.token, APIS[(i + 1) % APIS.length]);
   s.on('connect_error', () => counters.sockErr++);
   const center = { latitude: CENTER.lat + rnd(0.05), longitude: CENTER.lng + rnd(0.07) };
   let t0 = 0;
@@ -140,15 +144,22 @@ async function createOrder() {
     dropoff: { lat: plat + rnd(0.02), lng: plng + rnd(0.02) },
     distanceMeters: 4000, durationMin: 10, vehicleType: 'basic', paymentMethod: 'CASH',
   };
+  // Sifariş verən müştərinin tətbiqi açıqdır: sürücünün canlı konumu və status hadisələri ona çatmalıdır
+  const cs = connect(c.token, c.base);
+  let sawLoc = false; let sawStatus = false;
+  cs.on('driver_location_updated', () => { if (!sawLoc) { sawLoc = true; counters.custSawDriverLocation++; } });
+  cs.on('order_status_changed', () => { if (!sawStatus) { sawStatus = true; counters.custSawStatus++; } });
+  setTimeout(() => cs.close(), (TRIP_S + 40) * 1000);
+  await new Promise((r) => { if (cs.connected) r(); else { cs.once('connect', r); setTimeout(r, 3000); } });
   const t = performance.now();
-  const r = await api('POST /customers/orders', 'POST', '/customers/orders', c.token, body);
+  const r = await api('POST /customers/orders', 'POST', '/customers/orders', c.token, body, c.base);
   if (r.ok && r.json.data && r.json.data.order) {
     counters.ordersCreated++;
     const id = String(r.json.data.order.id || r.json.data.order._id);
     orderCreatedAt.set(id, t);
     if (offerSeenAt.has(id)) { rec('sifariş → sürücüyə təklif', offerSeenAt.get(id) - t); offerSeenAt.delete(id); }
     // müştəri sifariş ekranında aktiv sifarişi yoxlayır (tətbiq davranışı)
-    api('GET /customers/orders/active', 'GET', '/customers/orders/active', c.token);
+    api('GET /customers/orders/active', 'GET', '/customers/orders/active', c.token, undefined, c.base);
   } else counters.orderCreateFail++;
   // müştəri sonra yenidən sifariş verə bilsin (sifariş bitəndən / ləğvdən sonra)
   setTimeout(() => freeCustomers.push(c), (TRIP_S + 200) * 1000);
@@ -158,7 +169,7 @@ async function createOrder() {
 async function healthProbe() {
   while (!stopping) {
     const t = performance.now();
-    try { await fetch(API + '/health', { signal: AbortSignal.timeout(10000) }); rec('GET /health (event loop)', performance.now() - t); }
+    try { await Promise.all(APIS.map((b) => fetch(b + '/health', { signal: AbortSignal.timeout(10000) }))); rec('GET /health (event loop)', performance.now() - t); }
     catch (_) { err('GET /health', 'TIMEOUT'); }
     await sleep(1000);
   }
@@ -179,7 +190,7 @@ let stopping = false;
   let di = 0, ci = 0;
   for (let k = 0; k < total; k++) {
     if (di < drivers.length && (k % 2 === 0 || ci >= custForSockets.length)) drivers[di++].start();
-    else if (ci < custForSockets.length) openCustomer(custForSockets[ci++]);
+    else if (ci < custForSockets.length) { openCustomer(custForSockets[ci], ci); ci++; }
     if (gap >= 1) await sleep(gap); else if (k % Math.ceil(1 / gap) === 0) await sleep(1);
   }
   healthProbe();
@@ -201,7 +212,7 @@ let stopping = false;
   for (const [k, a] of Object.entries(lat)) {
     summary[k] = { n: a.length, p50: Math.round(pct(a, 50)), p95: Math.round(pct(a, 95)), p99: Math.round(pct(a, 99)), max: Math.round(Math.max(...a)) };
   }
-  const result = { label: LABEL, config: { DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S }, counters, errors: errs, latencyMs: summary };
+  const result = { label: LABEL, config: { SERVERS: APIS.length, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S }, counters, errors: errs, latencyMs: summary };
   console.log(JSON.stringify(result));
   for (const d of drivers) d.s && d.s.close();
   for (const o of openSockets) { clearInterval(o.iv); o.s.close(); }

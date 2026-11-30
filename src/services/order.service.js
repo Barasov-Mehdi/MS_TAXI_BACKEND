@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { Order, OrderStatusHistory, Driver, Customer, Rating, TripEarning, OrderIssue, User } = require('../models');
+const live = require('./liveLocation.service');
 const { OrderStatus, assertTransition, isActive } = require('../utils/orderStatus');
 const { haversineMeters, point } = require('../utils/geo');
 const { AppError } = require('../utils/errors');
@@ -596,7 +597,9 @@ async function arrive({ orderId, driver, user }) {
  * early: səfər yarıda dayandırılır ("Səfəri dayandır"). Qiymət gedilən km-ə görə yenidən hesablanmış məbləğlə
  * əvəz olunur, komissiya da həmin məbləğdən tutulur. { chargedMinor, reason, traveledMeters, latitude, longitude }
  */
-function completeTrip(args) {
+async function completeTrip(args) {
+  // Redis-də toplanmış odometr (tripMeters) əvvəlcə Mongo-ya köçürülür: qəbz və qiymət dəqiq olsun
+  await live.flushTripMeters(args && args.orderId);
   return retryTransient(() => completeTripOnce(args));
 }
 
@@ -795,6 +798,8 @@ function traveledMetersOf(order, lat, lng) {
  *  4) admin üçün problem qeydi (OrderIssue: TRIP_STOPPED) yaranır.
  */
 async function stopTrip({ orderId, driver, user, reason, latitude, longitude, doneStops = 0 }) {
+  // Redis-də toplanmış odometr əvvəlcə Mongo-ya köçürülür (gedilən km qədər qiymət dəqiq olsun)
+  await live.flushTripMeters(orderId);
   const order = await Order.findById(orderId);
   if (!order) throw new AppError('ORDER_NOT_FOUND', 'Order not found', 404);
   if (String(order.driverId) !== String(driver._id)) throw new AppError('FORBIDDEN', 'Not your order', 403);
@@ -805,7 +810,7 @@ async function stopTrip({ orderId, driver, user, reason, latitude, longitude, do
   let lat = Number(latitude);
   let lng = Number(longitude);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-    const fresh = await Driver.findById(driver._id).lean();
+    const fresh = await live.overlayOne(await Driver.findById(driver._id).lean());
     [lng, lat] = (fresh && fresh.location && fresh.location.coordinates) || [NaN, NaN];
   }
 

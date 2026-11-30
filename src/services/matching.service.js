@@ -2,6 +2,7 @@ const { Driver, Order } = require('../models');
 const { getSettings } = require('./settings.service');
 const { haversineMeters } = require('../utils/geo');
 const { OrderStatus } = require('../utils/orderStatus');
+const live = require('./liveLocation.service');
 
 function calculateScore(d, settings) {
   const wDist = settings.matchingWeightDistance ?? 0.45;
@@ -169,14 +170,9 @@ function trustedForChild(driver, settings) {
   return true;
 }
 
-async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false, requiredEquipment = [], dropoff = null, requirePin = false, childMode = false } = {}) {
-  const settings = await getSettings();
-  const maxR = settings.maxDriverRadius || 5000;
-  const now = new Date();
-  const fixSec = relaxed ? relaxedFixSeconds(settings) : settings.driverFixMaxAgeSeconds || 60;
-  const fixCutoff = new Date(now.getTime() - fixSec * 1000);
-
-  const nearby = await Driver.find({
+/** Köhnə yol: MongoDB coğrafi sorğusu (Redis yoxdursa). */
+function nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fixCutoff }) {
+  return Driver.find({
     isOnline: true,
     isActive: true,
     isVerified: true,
@@ -194,6 +190,65 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
       },
     },
   }).limit(50);
+}
+
+/**
+ * Yeni yol (yüksək yük): ən yaxın sürücülər Redis GEO-dan canlı koordinatla, sonra Mongo-dan yalnız _id ilə
+ * status (onlayn / aktiv / təsdiqli / təklif kilidi). Mongo-da coğrafi sorğu yoxdur. Qaytarılan sənədlərin konum
+ * sahələri canlı dəyərlə əvəzlənib (gate yoxlamaları və məsafə təzə koordinatla hesablanır).
+ */
+async function nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, now, fixSec, settings }) {
+  const nowMs = now.getTime();
+  const staleMs = (settings.driverLocationStaleSeconds || 45) * 1000;
+  const exclude = new Set((excludeIds || []).map(String));
+  // Əvvəl ən yaxın 150, hamısı məşğul/kilidli olsa genişləndirilir
+  for (const count of [150, 1000]) {
+    // eslint-disable-next-line no-await-in-loop
+    const hits = await live.search(pickupLng, pickupLat, maxR, count);
+    const ids = hits.map((h) => h.id).filter((id) => !exclude.has(id));
+    // eslint-disable-next-line no-await-in-loop
+    const liveMap = await live.getMany(ids);
+    const fresh = ids.filter((id) => {
+      const l = liveMap.get(id);
+      return l && l.updatedAt != null && nowMs - l.updatedAt <= staleMs && (l.fixAt == null || nowMs - l.fixAt <= fixSec * 1000);
+    });
+    if (fresh.length) {
+      // eslint-disable-next-line no-await-in-loop
+      const docs = await Driver.find({
+        _id: { $in: fresh },
+        isOnline: true,
+        isActive: true,
+        isVerified: true,
+        $or: [{ offerLockUntil: null }, { offerLockUntil: { $lte: now } }],
+      }).lean();
+      if (docs.length) {
+        const order = new Map(fresh.map((id, i) => [id, i]));
+        docs.forEach((d) => live.overlay(d, liveMap.get(String(d._id))));
+        docs.sort((a, b) => order.get(String(a._id)) - order.get(String(b._id)));
+        return docs.slice(0, 50);
+      }
+    }
+    if (hits.length < count) break; // radiusda başqa sürücü yoxdur
+  }
+  return [];
+}
+
+async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false, requiredEquipment = [], dropoff = null, requirePin = false, childMode = false } = {}) {
+  const settings = await getSettings();
+  const maxR = settings.maxDriverRadius || 5000;
+  const now = new Date();
+  const fixSec = relaxed ? relaxedFixSeconds(settings) : settings.driverFixMaxAgeSeconds || 60;
+  const fixCutoff = new Date(now.getTime() - fixSec * 1000);
+
+  let nearby = null;
+  if (live.ready()) {
+    try {
+      nearby = await nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, now, fixSec, settings });
+    } catch (_) {
+      nearby = null; // Redis əlçatan deyil: köhnə yol
+    }
+  }
+  if (!nearby) nearby = await nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fixCutoff });
 
   const candidates = [];
   const skipped = [];

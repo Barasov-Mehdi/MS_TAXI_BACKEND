@@ -14,14 +14,31 @@ const REVALIDATE_MS = Number(process.env.SOCKET_REVALIDATE_MS || 5 * 60 * 1000);
 
 /**
  * Bir neçə server instansiyası (Heroku dyno) üçün: REDIS_URL verilibsə Socket.IO hadisələri Redis vasitəsilə
- * bütün instansiyalara paylanır. Yoxdursa (və ya paket quraşdırılmayıbsa) tək instansiya rejimi.
+ * instansiyalar arasında ötürülür. Yoxdursa (və ya paket quraşdırılmayıbsa) tək instansiya rejimi.
+ *
+ * Default: SHARDED adapter (Redis 7+ "sharded pub/sub", subscriptionMode=dynamic). Hər otaq (customer:<id>,
+ * driver:<id>, order:<id> ...) ayrıca kanaldır və instansiya yalnız öz soketlərinin olduğu otaqlara abunə olur:
+ * sürücünün konumu yalnız həmin sərnişinin bağlı olduğu serverə gedir. Klassik adapterdə hər hadisə BÜTÜN
+ * serverlərə gedirdi və hər biri "bu soket məndədirmi?" deyə yoxlayırdı — 15 serverdə hər hadisə 15 dəfə emal olunurdu.
+ *
+ * SOCKET_ADAPTER=classic → köhnə adapter. Redis 7-dən köhnədirsə avtomatik klassikə keçir.
  */
+async function redisMajorVersion(client) {
+  try {
+    const info = String(await client.sendCommand(['INFO', 'server']));
+    const m = /redis_version:(\d+)/.exec(info) || /valkey_version:(\d+)/.exec(info);
+    return m ? Number(m[1]) : 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
 async function attachRedisAdapter(io) {
   const url = process.env.REDIS_URL || '';
   if (!/^rediss?:\/\//i.test(url)) return false;
   try {
     // eslint-disable-next-line global-require
-    const { createAdapter } = require('@socket.io/redis-adapter');
+    const { createAdapter, createShardedAdapter } = require('@socket.io/redis-adapter');
     // eslint-disable-next-line global-require
     const { createClient } = require('redis');
     const tls = url.startsWith('rediss://') ? { tls: true, rejectUnauthorized: process.env.REDIS_TLS_INSECURE !== 'true' } : {};
@@ -30,8 +47,16 @@ async function attachRedisAdapter(io) {
     pub.on('error', (e) => console.error('[ws] redis pub', e && e.message));
     sub.on('error', (e) => console.error('[ws] redis sub', e && e.message));
     await Promise.all([pub.connect(), sub.connect()]);
-    io.adapter(createAdapter(pub, sub));
-    console.log('[ws] Redis adapter aktivdir (çox instansiya rejimi)');
+    const wantSharded = process.env.SOCKET_ADAPTER !== 'classic' && typeof createShardedAdapter === 'function';
+    const major = wantSharded ? await redisMajorVersion(pub) : 0;
+    if (wantSharded && major >= 7) {
+      io.adapter(createShardedAdapter(pub, sub, { subscriptionMode: 'dynamic' }));
+      console.log('[ws] Redis SHARDED adapter aktivdir (çox instansiya rejimi)');
+    } else {
+      if (wantSharded) console.warn(`[ws] Redis ${major || '?'} sharded pub/sub dəstəkləmir (7+ lazımdır): klassik adapter`);
+      io.adapter(createAdapter(pub, sub));
+      console.log('[ws] Redis adapter aktivdir (çox instansiya rejimi)');
+    }
     return true;
   } catch (e) {
     console.error('[ws] Redis adapter qoşulmadı, tək instansiya rejimi:', e && e.message);

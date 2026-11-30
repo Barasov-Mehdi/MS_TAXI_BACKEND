@@ -17,6 +17,7 @@ const documentService = require('../services/document.service');
 const pushService = require('../services/push.service');
 const cityService = require('../services/city.service');
 const realtime = require('../websocket/emitter');
+const live = require('../services/liveLocation.service');
 const adminFeed = require('../websocket/adminFeed');
 const {
   Order, Driver, Customer, User, Vehicle, Rating, Complaint, TripEarning, AuditLog, DriverDocument, City, RefreshToken,
@@ -131,6 +132,8 @@ router.get('/orders/:id/candidates', async (req, res, next) => {
       .select('location isOnline currentOrderId walletBalanceMinor ratingAvg locationUpdatedAt')
       .limit(400)
       .lean();
+    // Canlı konum (Redis): Mongo-dakı konum ~30 san gecikə bilər
+    await live.overlayMany(docs);
     const info = await views.driverInfoMap(docs.map((d) => d._id));
     const list = docs
       .map((d) => {
@@ -347,6 +350,7 @@ router.get('/live', async (req, res, next) => {
   try {
     const dq = driverFilter(req, { deletedAt: null, isOnline: true });
     const drivers = await Driver.find(dq).select('location locationUpdatedAt currentOrderId').limit(1000).lean();
+    await live.overlayMany(drivers);
     const info = await views.driverInfoMap(drivers.map((d) => d._id));
     const scope = await scopedOrderFilter(req);
     const activeStatuses = ['SEARCHING_DRIVER', 'DRIVER_ASSIGNED', 'DRIVER_ON_THE_WAY', 'DRIVER_HEADING_TO_CUSTOMER', 'DRIVER_ARRIVED', 'TRIP_STARTED'];

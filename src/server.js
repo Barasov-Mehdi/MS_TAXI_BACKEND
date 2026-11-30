@@ -123,6 +123,8 @@ async function start() {
   require('./services/news.service').startScheduler(undefined, { isLeader });
   // Planlı (avtomatik) sifarişlər: vaxtı çatanda sifariş yaradılır, 15 dəq əvvəl xatırlatma
   require('./services/scheduledRide.service').startScheduler(undefined, { isLeader });
+  // Redis-dəki canlı konum: uzun müddət konum göndərməyən sürücülər axtarışdan çıxarılır (yalnız liderdə)
+  require('./services/liveLocation.service').startCleanup({ isLeader });
 }
 
 let shuttingDown = false;
@@ -144,6 +146,7 @@ async function shutdown(signal) {
     await stopDispatchLoop();
     require('./services/news.service').stopScheduler();
     require('./services/scheduledRide.service').stopScheduler();
+    require('./services/liveLocation.service').stopCleanup();
     if (io) await new Promise((resolve) => io.close(resolve));
     if (server.listening) await new Promise((resolve) => server.close(resolve));
     await leaderLock.resignAll();

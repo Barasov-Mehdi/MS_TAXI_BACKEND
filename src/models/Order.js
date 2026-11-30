@@ -104,6 +104,8 @@ const orderSchema = new mongoose.Schema(
     searchDeadlineAt: { type: Date, default: null },
     // Worker-in sifarişə növbəti dəfə nə vaxt baxacağı (təklifin bitməsi və ya sürücü tapılmadıqda təkrar cəhd)
     dispatchDueAt: { type: Date, default: null },
+    // Çox instansiya rejimi: sifarişi hazırda emal edən serverin qısa müddətli kilidi (dispatch.service.claimDueOrder)
+    dispatchClaimUntil: { type: Date, default: null },
     // Optimistic lock: eyni anda iki proseslərin sifarişi iki dəfə növbəti sürücüyə keçirməsinin qarşısını alır
     dispatchSeq: { type: Number, default: 0 },
     acceptedAt: Date,

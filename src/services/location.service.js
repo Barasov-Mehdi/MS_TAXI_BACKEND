@@ -5,6 +5,7 @@ const { point, haversineMeters } = require('../utils/geo');
 const realtime = require('../websocket/emitter');
 const adminFeed = require('../websocket/adminFeed');
 const { Order } = require('../models');
+const live = require('./liveLocation.service');
 
 const { AppError } = require('../utils/errors');
 
@@ -58,8 +59,8 @@ async function boundedWrite(query) {
 const MAX_FIX_AGE_MS = 60 * 60 * 1000;
 const finiteOrNull = (v) => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
 
-async function updateDriverLocation(driver, payload) {
-  if (!driver) throw new AppError('PROFILE_NOT_FOUND', 'Driver profile not found', 403);
+/** Gələn konum paketini oxuyur (hər iki rejim üçün ortaq). */
+function parseDriverPayload(payload) {
   const { latitude, longitude } = parseCoordinates(payload);
   const accuracy = finiteOrNull(payload.accuracy);
   const heading = finiteOrNull(payload.heading);
@@ -68,12 +69,64 @@ async function updateDriverLocation(driver, payload) {
   if (Number.isNaN(ts.getTime())) ts = new Date();
   // Gələcəkdən gələn timestamp sonrakı bütün yeniləmələri "köhnə" saydırmasın.
   if (ts.getTime() > Date.now() + 60_000) ts = new Date();
-
   // Koordinatın yaşı: cihaz özü hesablayıb göndərir (fixAgeMs = göndərmə anı - GPS ölçmə anı), beləliklə
   // telefonun saatı serverdən fərqli olsa belə düzgün qalır. Köhnə tətbiq versiyası göndərmirsə, koordinat təzə sayılır.
   const fixAgeRaw = finiteOrNull(payload.fixAgeMs);
   const fixAgeMs = fixAgeRaw == null ? 0 : Math.min(Math.max(fixAgeRaw, 0), MAX_FIX_AGE_MS);
+  return { latitude, longitude, accuracy, heading, speed, ts, fixAgeMs };
+}
 
+/** Odometr addımı etibarlıdırmı (sıçrayışlar və zəif GPS atılır). */
+function odometerStep(prevCoords, latitude, longitude, accuracy) {
+  if (!prevCoords || (prevCoords[0] === 0 && prevCoords[1] === 0)) return 0;
+  const step = haversineMeters(prevCoords[1], prevCoords[0], latitude, longitude);
+  if (step >= 5 && step <= 2000 && (accuracy == null || accuracy <= 50)) return Math.round(step);
+  return 0;
+}
+
+/**
+ * Konum qəbul edildikdən sonra: səfərdəki sürücünün konumu sərnişinə, odometr, növbə pəncərəsi.
+ * addMeters(order, meters): odometri harada saxlamaq (Mongo və ya Redis) çağıran rejim bilir.
+ */
+async function afterDriverLocation(driver, fix, settings, prevCoords, addMeters) {
+  const { latitude, longitude, accuracy, heading, speed, ts } = fix;
+  if (!driver.currentOrderId) return;
+  // Yalnız lazım olan sahələr, BİR sorğu ilə.
+  const order = await Order.findById(driver.currentOrderId).select('customerId status destination').lean();
+  // Faktiki yol (odometr): yalnız səfər zamanı, dəqiq GPS ilə və real hərəkətdə (sıçrayışlar atılır)
+  if (order && order.status === 'TRIP_STARTED') {
+    const step = odometerStep(prevCoords, latitude, longitude, accuracy);
+    if (step) await addMeters(order, step);
+  }
+  if (order) {
+    // Bir emit: sərnişinin şəxsi otağı + sifariş otağı (eyni soketə hadisə bir dəfə çatır, trafik 2 dəfə az)
+    const payload = { orderId: order._id, latitude, longitude, heading, speed, timestamp: ts };
+    if (typeof realtime.toCustomerAndOrder === 'function') {
+      realtime.toCustomerAndOrder(order.customerId, order._id, 'driver_location_updated', payload);
+    } else {
+      realtime.toCustomer(order.customerId, 'driver_location_updated', payload);
+      realtime.toOrder(order._id, 'driver_location_updated', payload);
+    }
+  }
+  const dest = order && order.status === 'TRIP_STARTED' && order.destination && order.destination.coordinates;
+  const dist = Array.isArray(dest) ? haversineMeters(latitude, longitude, dest[1], dest[0]) : null;
+  if (dist != null && dist <= settings.orderQueueActivationDistance) {
+    realtime.toDriver(driver._id, 'queue_window_open', { distanceToDestinationMeters: dist });
+  }
+}
+
+function applyToDriverObject(driver, fix, now, fixAt) {
+  driver.location = point(fix.longitude, fix.latitude);
+  driver.locationMeta = { accuracy: fix.accuracy, heading: fix.heading, speed: fix.speed, timestamp: fix.ts };
+  driver.locationUpdatedAt = now;
+  driver.locationFixAt = fixAt;
+}
+
+/* ------------------------------------------------------------------ */
+/* Köhnə rejim: hər konum MongoDB-yə (Redis yoxdursa)                  */
+/* ------------------------------------------------------------------ */
+
+async function updateDriverLocationMongo(driver, fix) {
   // Köhnə / çox qeyri-dəqiq mövqe koordinatı dəyişmir, amma sürücünün "canlı" olduğunu göstərir:
   // əks halda sürücü tətbiq açıq olduğu halda 45 san sonra offline edilirdi.
   const touchAlive = async () => {
@@ -83,62 +136,135 @@ async function updateDriverLocation(driver, payload) {
     return driver;
   };
   // Eyni (və ya daha köhnə) GPS ölçməsinin təkrarı (heartbeat) koordinatı və "təzəlik" vaxtını dəyişmir, yalnız canlılığı göstərir.
-  if (driver.locationMeta && driver.locationMeta.timestamp && ts <= driver.locationMeta.timestamp) {
+  if (driver.locationMeta && driver.locationMeta.timestamp && fix.ts <= driver.locationMeta.timestamp) {
     return touchAlive();
   }
   const settings = await getSettings();
-  if (accuracy != null && accuracy > (settings.maxLocationAccuracyMeters || 80) * 3) {
+  if (fix.accuracy != null && fix.accuracy > (settings.maxLocationAccuracyMeters || 80) * 3) {
     return touchAlive();
   }
   const now = new Date();
-  const fixAt = new Date(now.getTime() - fixAgeMs);
+  const fixAt = new Date(now.getTime() - fix.fixAgeMs);
   const prevCoords = driver.location && driver.location.coordinates;
   // Atomik yeniləmə: tam sənədi save() etmirik ki, paralel dəyişikliklər (currentOrderId, isOnline) üstünə yazılmasın.
   await boundedWrite(Driver.updateOne(
     { _id: driver._id },
     {
       $set: {
-        location: point(longitude, latitude),
-        locationMeta: { accuracy, heading, speed, timestamp: ts },
+        location: point(fix.longitude, fix.latitude),
+        locationMeta: { accuracy: fix.accuracy, heading: fix.heading, speed: fix.speed, timestamp: fix.ts },
         locationUpdatedAt: now,
         locationFixAt: fixAt,
       },
     }
   ));
-  driver.location = point(longitude, latitude);
-  driver.locationMeta = { accuracy, heading, speed, timestamp: ts };
-  driver.locationUpdatedAt = now;
-  driver.locationFixAt = fixAt;
+  applyToDriverObject(driver, fix, now, fixAt);
   adminFeed.driverLocation(driver); // admin panelin canlı xəritəsi
+  await afterDriverLocation(driver, fix, settings, prevCoords, (order, meters) =>
+    boundedWrite(Order.updateOne({ _id: order._id, status: 'TRIP_STARTED' }, { $inc: { tripMeters: meters } })));
+  return driver;
+}
 
-  if (driver.currentOrderId) {
-    // Yalnız lazım olan sahələr, BİR sorğu ilə (əvvəl hər GPS yeniləməsində sifariş 2 dəfə oxunurdu:
-    // burada + distanceToCurrentDestination içində). Yüksək yükdə səfərdəki hər sürücü üçün DB sorğusu yarıya enir.
-    const order = await Order.findById(driver.currentOrderId).select('customerId status destination').lean();
-    // Faktiki yol (odometr): yalnız səfər zamanı, dəqiq GPS ilə və real hərəkətdə (sıçrayışlar atılır)
-    if (order && order.status === 'TRIP_STARTED' && prevCoords && !(prevCoords[0] === 0 && prevCoords[1] === 0)) {
-      const step = haversineMeters(prevCoords[1], prevCoords[0], latitude, longitude);
-      if (step >= 5 && step <= 2000 && (accuracy == null || accuracy <= 50)) {
-        await boundedWrite(Order.updateOne({ _id: order._id, status: 'TRIP_STARTED' }, { $inc: { tripMeters: Math.round(step) } }));
+/* ------------------------------------------------------------------ */
+/* Yeni rejim: canlı konum Redis-də, Mongo-ya 30 san-dən bir           */
+/* ------------------------------------------------------------------ */
+
+/** Mongo-ya konumu yazır (PERSIST_MS-dən bir). Toqquşmada atılır, növbəti dəfə yenidən cəhd olunur. */
+async function persistToMongo(driverId, set, nowMs) {
+  const ok = await boundedWrite(Driver.updateOne({ _id: driverId }, { $set: set }));
+  if (ok) await live.markPersisted(driverId, nowMs);
+}
+
+async function updateDriverLocationLive(driver, fix) {
+  const id = String(driver._id);
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+  const prev = await live.get(id);
+  const persist = live.shouldPersist(prev, nowMs);
+
+  const docTs = driver.locationMeta && driver.locationMeta.timestamp ? new Date(driver.locationMeta.timestamp).getTime() : null;
+  const lastTs = prev && prev.ts ? prev.ts : docTs;
+
+  const touchAlive = async () => {
+    if (prev) {
+      await live.touch(id, nowMs);
+    } else {
+      // Redis-də hələ yoxdur (yeni deploy / Redis yenidən başladı): Mongo-dakı son koordinat əsas götürülür ki,
+      // dispatch-in ehtiyat (relaxed) axtarışı sürücünü görə bilsin.
+      const c = driver.location && driver.location.coordinates;
+      if (Array.isArray(c) && !(c[0] === 0 && c[1] === 0)) {
+        const m = driver.locationMeta || {};
+        await live.write(id, {
+          lat: c[1],
+          lng: c[0],
+          accuracy: m.accuracy,
+          heading: m.heading,
+          speed: m.speed,
+          ts: docTs,
+          fixAt: driver.locationFixAt ? new Date(driver.locationFixAt).getTime() : null,
+          updatedAt: nowMs,
+        });
       }
     }
-    if (order) {
-      // Bir emit: sərnişinin şəxsi otağı + sifariş otağı (eyni soketə hadisə bir dəfə çatır, trafik 2 dəfə az)
-      const payload = { orderId: order._id, latitude, longitude, heading, speed, timestamp: ts };
-      if (typeof realtime.toCustomerAndOrder === 'function') {
-        realtime.toCustomerAndOrder(order.customerId, order._id, 'driver_location_updated', payload);
-      } else {
-        realtime.toCustomer(order.customerId, 'driver_location_updated', payload);
-        realtime.toOrder(order._id, 'driver_location_updated', payload);
+    if (persist) await persistToMongo(id, { locationUpdatedAt: now }, nowMs);
+    driver.locationUpdatedAt = now;
+    return driver;
+  };
+
+  if (lastTs && fix.ts.getTime() <= lastTs) return touchAlive();
+  const settings = await getSettings();
+  if (fix.accuracy != null && fix.accuracy > (settings.maxLocationAccuracyMeters || 80) * 3) return touchAlive();
+
+  const fixAtMs = nowMs - fix.fixAgeMs;
+  const fixAt = new Date(fixAtMs);
+  const prevCoords = prev ? [prev.lng, prev.lat] : driver.location && driver.location.coordinates;
+  await live.write(id, {
+    lat: fix.latitude,
+    lng: fix.longitude,
+    accuracy: fix.accuracy,
+    heading: fix.heading,
+    speed: fix.speed,
+    ts: fix.ts.getTime(),
+    fixAt: fixAtMs,
+    updatedAt: nowMs,
+  });
+  if (persist) {
+    await persistToMongo(id, {
+      location: point(fix.longitude, fix.latitude),
+      locationMeta: { accuracy: fix.accuracy, heading: fix.heading, speed: fix.speed, timestamp: fix.ts },
+      locationUpdatedAt: now,
+      locationFixAt: fixAt,
+    }, nowMs);
+  }
+  applyToDriverObject(driver, fix, now, fixAt);
+  adminFeed.driverLocation(driver);
+
+  await afterDriverLocation(driver, fix, settings, prevCoords, async (order, meters) => {
+    await live.addTripMeters(order._id, meters);
+    if (persist) {
+      // Toplanmış odometr Mongo-ya köçürülür (yazı alınmasa geri qaytarılır, itmir)
+      const total = await live.takeTripMeters(order._id);
+      if (total > 0) {
+        const ok = await boundedWrite(Order.updateOne({ _id: order._id, status: 'TRIP_STARTED' }, { $inc: { tripMeters: total } }));
+        if (!ok) await live.addTripMeters(order._id, total);
       }
     }
-    const dest = order && order.status === 'TRIP_STARTED' && order.destination && order.destination.coordinates;
-    const dist = Array.isArray(dest) ? haversineMeters(latitude, longitude, dest[1], dest[0]) : null;
-    if (dist != null && dist <= settings.orderQueueActivationDistance) {
-      realtime.toDriver(driver._id, 'queue_window_open', { distanceToDestinationMeters: dist });
+  });
+  return driver;
+}
+
+async function updateDriverLocation(driver, payload) {
+  if (!driver) throw new AppError('PROFILE_NOT_FOUND', 'Driver profile not found', 403);
+  const fix = parseDriverPayload(payload);
+  if (live.ready()) {
+    try {
+      return await updateDriverLocationLive(driver, fix);
+    } catch (e) {
+      if (e instanceof AppError) throw e;
+      // Redis müvəqqəti əlçatan deyil: bu konum köhnə yolla (Mongo) yazılır, heç nə itmir
     }
   }
-  return driver;
+  return updateDriverLocationMongo(driver, fix);
 }
 
 async function updateCustomerLocation(customer, payload) {
@@ -171,11 +297,9 @@ function publicDriverId(id) {
  *  - includeBusy: true → aktiv sifarişi olan (məşğul) sürücülər də qaytarılır, hər birində `busy` bayrağı:
  *      busy: false → boş (xəritədə yaşıl), busy: true → sifarişdədir (xəritədə sarı).
  * Sürücünün şəxsi məlumatı (ad, nömrə, sifariş) qaytarılmır.
- */
-/**
- * Qısa ömürlü keş (yüksək yük üçün): xəritəsi açıq hər müştəri ~10 san-dən bir soruşur. 5 000 açıq tətbiq →
- * saniyədə ~500 coğrafi sorğu. Eyni ~150 m xanadakı müştərilər 2.5 san ərzində EYNİ nəticəni alır, eyni anda
- * gələn eyni sorğular bir DB sorğusunu paylaşır. Hər instansiyanın öz yaddaşında saxlanılır.
+ *
+ * Keş iki səviyyəlidir: (1) instansiyanın öz yaddaşı, (2) Redis — bütün serverlərin ortaq keşi. 15 server olsa
+ * belə eyni ~500 m xana üçün nəticə NEARBY_CACHE_TTL_MS ərzində bir dəfə hesablanır.
  */
 const NEARBY_CACHE_TTL_MS = Number(process.env.NEARBY_CACHE_TTL_MS || 6000);
 const NEARBY_CACHE_MAX = 5000;
@@ -187,6 +311,14 @@ function nearbyCacheKey(lat, lng, radius, withBusy) {
   const size = Number(process.env.NEARBY_CELL_DEG || 0.005);
   const cell = (v) => Math.round(v / size);
   return `${cell(lat)}:${cell(lng)}:${radius}:${withBusy ? 1 : 0}`;
+}
+
+async function sharedNearby(key, args) {
+  const cached = await live.sharedGet(`nb:${key}`);
+  if (cached) return cached;
+  const result = await findNearbyDriversUncached(args);
+  live.sharedSet(`nb:${key}`, result, NEARBY_CACHE_TTL_MS);
+  return result;
 }
 
 async function findNearbyDrivers(args = {}) {
@@ -202,7 +334,7 @@ async function findNearbyDrivers(args = {}) {
   const now = Date.now();
   const hit = nearbyCache.get(key);
   if (hit && now - hit.at < NEARBY_CACHE_TTL_MS) return hit.promise;
-  const promise = findNearbyDriversUncached(args).catch((e) => {
+  const promise = sharedNearby(key, args).catch((e) => {
     nearbyCache.delete(key);
     throw e;
   });
@@ -217,6 +349,37 @@ async function findNearbyDrivers(args = {}) {
   return promise;
 }
 
+/** Redis GEO ilə: koordinatlar canlıdır, Mongo-ya yalnız _id ilə status sorğusu gedir (coğrafi sorğu yox). */
+async function findNearbyDriversLive(lat, lng, radius, withBusy) {
+  const want = withBusy ? NEARBY_MAX_RESULTS_WITH_BUSY : NEARBY_MAX_RESULTS;
+  const hits = await live.search(lng, lat, radius, want * 4);
+  if (!hits.length) return [];
+  const cutoff = Date.now() - NEARBY_MAX_AGE_MS;
+  const liveMap = await live.getMany(hits.map((h) => h.id));
+  const fresh = hits.filter((h) => {
+    const l = liveMap.get(h.id);
+    return l && l.updatedAt != null && l.updatedAt >= cutoff && (l.fixAt == null || l.fixAt >= cutoff);
+  });
+  if (!fresh.length) return [];
+  const q = { _id: { $in: fresh.map((h) => h.id) }, isOnline: true, isActive: true, isVerified: true, deletedAt: null };
+  if (!withBusy) q.currentOrderId = null;
+  const rows = await Driver.find(q).select('_id currentOrderId').lean();
+  const byId = new Map(rows.map((r) => [String(r._id), r]));
+  return fresh
+    .filter((h) => byId.has(h.id))
+    .slice(0, want)
+    .map((h) => {
+      const l = liveMap.get(h.id);
+      return {
+        id: publicDriverId(h.id),
+        latitude: l.lat,
+        longitude: l.lng,
+        heading: l.heading,
+        busy: !!byId.get(h.id).currentOrderId,
+      };
+    });
+}
+
 async function findNearbyDriversUncached({ latitude, longitude, radiusM, includeBusy } = {}) {
   const lat = Number(latitude);
   const lng = Number(longitude);
@@ -228,6 +391,13 @@ async function findNearbyDriversUncached({ latitude, longitude, radiusM, include
   const radius = Math.min(Math.max(Number(radiusM) || 3000, 200), maxR);
 
   const withBusy = includeBusy === true || includeBusy === 'true' || includeBusy === 1;
+  if (live.ready()) {
+    try {
+      return await findNearbyDriversLive(lat, lng, radius, withBusy);
+    } catch (_) {
+      // Redis əlçatan deyil: köhnə yol (Mongo coğrafi sorğusu)
+    }
+  }
   const cutoff = new Date(Date.now() - NEARBY_MAX_AGE_MS);
   const query = {
     isOnline: true,

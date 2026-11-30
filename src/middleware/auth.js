@@ -35,6 +35,43 @@ function verifyToken(token) {
   }
 }
 
+/**
+ * Kimlik yoxlaması üçün istifadəçi sənədinin qısa ömürlü keşi (instansiyanın yaddaşında, default 5 san).
+ * Əvvəl HƏR REST sorğusunda User bazadan oxunurdu. Keşdə yalnız lean obyekt saxlanılır; hər sorğu üçün
+ * User.hydrate ilə AYRICA mongoose sənədi yaradılır (bir sorğunun dəyişikliyi digərinə keçmir, save() işləyir).
+ * Təhlükəsizlik: tokenin sessiyası keşdəki ilə uyğun gəlməsə (yeni cihazdan giriş) və ya hesab deaktivdirsə,
+ * qərar verməzdən əvvəl bazadan TƏZƏ oxunur. Bloklama/çıxış ən gec USER_CACHE_TTL_MS sonra qüvvəyə minir.
+ */
+const USER_CACHE_TTL_MS = Number(process.env.USER_CACHE_TTL_MS || 5000);
+const USER_CACHE_MAX = 20000;
+const userCache = new Map(); // id -> { at, obj }
+
+async function loadUserFresh(id) {
+  const obj = await User.findById(id).lean();
+  if (obj && USER_CACHE_TTL_MS > 0) {
+    if (userCache.size >= USER_CACHE_MAX) userCache.delete(userCache.keys().next().value);
+    userCache.set(String(id), { at: Date.now(), obj });
+  }
+  return obj;
+}
+
+async function loadUserForToken(id, tokenSid) {
+  // Keş yalnız əsl mongoose modeli ilə (testlərdəki saxta model hydrate/lean dəstəkləmir → köhnə yol)
+  if (!(USER_CACHE_TTL_MS > 0) || typeof User.hydrate !== 'function') return User.findById(id);
+  const key = String(id);
+  const hit = USER_CACHE_TTL_MS > 0 ? userCache.get(key) : null;
+  let obj = hit && Date.now() - hit.at < USER_CACHE_TTL_MS ? hit.obj : null;
+  // Keşdəki vəziyyət sorğunu rədd etdirəcəksə, əvvəl bazadan təzə oxu (yeni giriş / blokun açılması dərhal görünsün)
+  if (obj && (!obj.isActive || sessionMismatch(obj, tokenSid))) obj = null;
+  if (!obj) obj = await loadUserFresh(key);
+  return obj ? User.hydrate(obj) : null;
+}
+
+/** İstifadəçi dəyişdi (blok, çıxış, sessiya): bu instansiyanın keşindən dərhal silinir. */
+function invalidateUserCache(id) {
+  if (id) userCache.delete(String(id));
+}
+
 async function authenticate(req, res, next) {
   try {
     const header = req.headers.authorization || '';
@@ -44,7 +81,7 @@ async function authenticate(req, res, next) {
     if (scope === 'device' && !deviceRouteAllowed(req)) {
       throw new AppError('UNAUTHORIZED', 'Device token not allowed here', 401);
     }
-    const user = await User.findById(payload.sub);
+    const user = await loadUserForToken(payload.sub, payload.sid);
     if (!user) throw new AppError('UNAUTHORIZED', 'Invalid token', 401);
     if (!user.isActive) {
       // Sərnişin tətbiqi bu kodu tanıyır və "hesab bloklanıb" izahını göstərir
@@ -91,4 +128,4 @@ function requireRoles(...roles) {
   };
 }
 
-module.exports = { authenticate, requireRoles };
+module.exports = { authenticate, requireRoles, invalidateUserCache };

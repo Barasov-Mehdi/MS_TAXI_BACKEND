@@ -1,4 +1,5 @@
 const dispatchService = require('../services/dispatch.service');
+const redis = require('../utils/redis');
 
 // Sürücüyə ayrılan müddət (default 20 san) bitən sifarişləri tapıb növbəti sürücüyə keçirir,
 // 3 dəqiqə dolan sifarişləri ləğv edir və konumu köhnəlmiş boş sürücüləri offline edir.
@@ -16,21 +17,26 @@ let sweeping = false;
 let inFlight = Promise.resolve();
 
 /**
- * isLeader: bir neçə instansiya işləyəndə loop YALNIZ lider instansiyada işləyir (utils/leaderLock).
- * Hadisələr Redis adapter vasitəsilə bütün instansiyalardakı soketlərə çatır.
+ * Dispatch dövrü iki rejimdə işləyir:
+ *  - distributed (default, Redis varsa): HƏR instansiya dövrü işlədir, vaxtı çatmış sifarişlər atomik
+ *    "sahiblənmə" ilə bölüşdürülür (dispatch.service.claimDueOrder). Server əlavə etdikcə dispatch gücü artır.
+ *  - leader (DISPATCH_MODE=leader və ya Redis yoxdur): köhnə davranış, yalnız lider instansiya.
+ * Köhnəlmiş sürücü sweep-i hər iki rejimdə yalnız liderdə işləyir (yüngül işdir).
  */
 let leaderFn = () => true;
+const distributed = () => redis.enabled() && process.env.DISPATCH_MODE !== 'leader';
 
 function startDispatchLoop({ isLeader } = {}) {
   if (timer) return timer;
   if (typeof isLeader === 'function') leaderFn = isLeader;
 
   timer = setInterval(() => {
-    if (running || !leaderFn()) return; // əvvəlki tick bitməyibsə üst-üstə düşməsin
+    const claim = distributed();
+    if (running || (!claim && !leaderFn())) return; // əvvəlki tick bitməyibsə üst-üstə düşməsin
     running = true;
     inFlight = (async () => {
       try {
-        await dispatchService.processDueOrders();
+        await dispatchService.processDueOrders({ claim });
       } catch (e) {
         console.error('dispatch loop failed', e);
       } finally {
