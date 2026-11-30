@@ -100,36 +100,6 @@ function attachWebsocket(httpServer) {
     }, REVALIDATE_MS + Math.floor(Math.random() * 30_000));
     if (revalidate.unref) revalidate.unref();
     socket.on('disconnect', () => clearInterval(revalidate));
-    try {
-      socket.join(`${user.role.toLowerCase()}:${user._id}`);
-      if (user.role === 'CUSTOMER') {
-        const c = await Customer.findOne({ userId: user._id });
-        if (c) socket.join(`customer:${c._id}`);
-        // Ümumi yayım otağı (məs. yeni tətbiq versiyası)
-        socket.join('customers');
-      }
-      if (user.role === 'DRIVER') {
-        const d = await Driver.findOne({ userId: user._id });
-        if (d) {
-          socket.join(`driver:${d._id}`);
-          // Ümumi yayım otaqları: tətbiq versiyası, yeniliklərin dəyişməsi/silinməsi
-          socket.join('drivers');
-          if (d.cityId) socket.join(`drivers:city:${d.cityId}`);
-          // Bağlantı qopub bərpa olubsa: vaxtı bitməmiş təklif itməsin.
-          const pending = await dispatchService.getPendingOfferForDriver(d);
-          if (pending) socket.emit('new_order', pending);
-        }
-      }
-      if (user.role === 'ADMIN') {
-        // Baş admin bütün hadisələri, regional admin yalnız öz şəhərininkiləri alır
-        if (user.adminCityId) socket.join(`admin:city:${user.adminCityId}`);
-        else socket.join('admin:operations');
-        // Bütün adminlərə aid hadisələr (məs. ümumi xəbər)
-        socket.join('admin:all');
-      }
-    } catch (e) {
-      console.error('[ws] connection setup failed', e);
-    }
 
     socket.on('join_order', safe(async (orderId, cb) => {
       const reply = typeof cb === 'function' ? cb : () => {};
@@ -195,6 +165,39 @@ function attachWebsocket(httpServer) {
       });
       if (typeof cb === 'function') cb({ ok: true, message: row });
     }));
+
+    // Otaqlara qoşulma (DB sorğuları) handler-lər qeydiyyatdan KEÇDİKDƏN sonra: əks halda bağlantıdan dərhal sonra
+    // gələn ilk hadisələr (driver_location_update, subscribe_nearby) await müddətində itirdi və ack gəlmirdi.
+    try {
+      socket.join(`${user.role.toLowerCase()}:${user._id}`);
+      if (user.role === 'CUSTOMER') {
+        const c = await Customer.findOne({ userId: user._id });
+        if (c) socket.join(`customer:${c._id}`);
+        // Ümumi yayım otağı (məs. yeni tətbiq versiyası)
+        socket.join('customers');
+      }
+      if (user.role === 'DRIVER') {
+        const d = await Driver.findOne({ userId: user._id });
+        if (d) {
+          socket.join(`driver:${d._id}`);
+          // Ümumi yayım otaqları: tətbiq versiyası, yeniliklərin dəyişməsi/silinməsi
+          socket.join('drivers');
+          if (d.cityId) socket.join(`drivers:city:${d.cityId}`);
+          // Bağlantı qopub bərpa olubsa: vaxtı bitməmiş təklif itməsin.
+          const pending = await dispatchService.getPendingOfferForDriver(d);
+          if (pending) socket.emit('new_order', pending);
+        }
+      }
+      if (user.role === 'ADMIN') {
+        // Baş admin bütün hadisələri, regional admin yalnız öz şəhərininkiləri alır
+        if (user.adminCityId) socket.join(`admin:city:${user.adminCityId}`);
+        else socket.join('admin:operations');
+        // Bütün adminlərə aid hadisələr (məs. ümumi xəbər)
+        socket.join('admin:all');
+      }
+    } catch (e) {
+      console.error('[ws] connection setup failed', e);
+    }
   });
 
   attachRedisAdapter(io).catch(() => {});

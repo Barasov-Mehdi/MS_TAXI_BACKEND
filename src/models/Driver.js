@@ -68,7 +68,11 @@ const driverSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-driverSchema.index({ location: '2dsphere' });
+// Coğrafi indeks yalnız onlayn sürücülər üzrə: bütün sürücü coğrafi sorğuları (yaxın sürücülər, dispatch, surge)
+// isOnline: true ilə gedir. Yük testi: köhnə { location: '2dsphere' } indeksi oflayn sürücüləri də skan edirdi
+// (sorğu başına ~765 sənəd, ~190 ms) və 500 sürücü / 2 000 açıq tətbiqdə Mongo-nu tam doldururdu.
+// Köhnə indeks `npm run indexes` (Procfile release) zamanı avtomatik silinir.
+driverSchema.index({ isOnline: 1, location: '2dsphere' });
 driverSchema.index({ isOnline: 1, isActive: 1, isVerified: 1 });
 driverSchema.index({ isOnline: 1, locationUpdatedAt: 1 });
 driverSchema.index({ isOnline: 1, locationFixAt: 1 });

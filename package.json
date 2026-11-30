@@ -11,8 +11,10 @@
     "worker": "node src/queues/worker.js",
     "push:test": "node scripts/send-test-push.js",
     "indexes": "node scripts/sync-indexes.js",
-    "loadtest:seed": "node scripts/loadtest/seed-users.js",
-    "import:osm": "node scripts/import-osm.js"
+    "loadtest:seed": "node scripts/loadtest/seed.js",
+    "import:osm": "node scripts/import-osm.js",
+    "loadtest:prep": "node scripts/loadtest/prep.js",
+    "loadtest": "node scripts/loadtest/load.js"
   },
   "engines": {
     "node": "22.x"
@@ -44,6 +46,7 @@
   "devDependencies": {
     "jest": "^29.7.0",
     "nodemon": "^3.1.9",
+    "socket.io-client": "^4.8.4",
     "supertest": "^7.0.0"
   }
 }

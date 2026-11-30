@@ -140,6 +140,29 @@ function cleanPassenger(p) {
   return { forOther: true, name, phone };
 }
 
+/**
+ * Mongo transaction-ı yazma toqquşmasında (WriteConflict / TransientTransactionError) bütövlükdə yenidən icra edir.
+ * Yük testi: səfər zamanı konum yeniləməsi sifarişin tripMeters sahəsini artırır; eyni anda "Səfəri bitir" gələndə
+ * transaction toqquşurdu və sürücü 503 TEMPORARILY_UNAVAILABLE alırdı (~1% sifariş). Funksiya transaction commit
+ * olunmamışdan əvvəl heç bir xarici effekt (soket/push) etmədiyi üçün təkrar cəhd təhlükəsizdir.
+ */
+const TXN_RETRY_ATTEMPTS = Number(process.env.TXN_RETRY_ATTEMPTS || 4);
+function isTransientTxnError(e) {
+  if (!e) return false;
+  if (typeof e.hasErrorLabel === 'function' && e.hasErrorLabel('TransientTransactionError')) return true;
+  return e.code === 112 || e.codeName === 'WriteConflict';
+}
+async function retryTransient(fn) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!isTransientTxnError(e) || attempt >= TXN_RETRY_ATTEMPTS) throw e;
+      await new Promise((r) => setTimeout(r, 15 * attempt + Math.floor(Math.random() * 25)));
+    }
+  }
+}
+
 async function createOrderUnlocked({
   customer,
   user,
@@ -466,7 +489,11 @@ async function rejectOrder({ orderId, driver }) {
   return dispatchService.rejectOffer({ orderId, driver });
 }
 
-async function transitionByDriver({ orderId, driver, user, toStatus, extra = {}, mutate = null }) {
+function transitionByDriver(args) {
+  return retryTransient(() => transitionByDriverOnce(args));
+}
+
+async function transitionByDriverOnce({ orderId, driver, user, toStatus, extra = {}, mutate = null }) {
   const session = await mongoose.startSession();
   session.startTransaction();
   try {
@@ -569,7 +596,11 @@ async function arrive({ orderId, driver, user }) {
  * early: səfər yarıda dayandırılır ("Səfəri dayandır"). Qiymət gedilən km-ə görə yenidən hesablanmış məbləğlə
  * əvəz olunur, komissiya da həmin məbləğdən tutulur. { chargedMinor, reason, traveledMeters, latitude, longitude }
  */
-async function completeTrip({ orderId, driver, user, early = null }) {
+function completeTrip(args) {
+  return retryTransient(() => completeTripOnce(args));
+}
+
+async function completeTripOnce({ orderId, driver, user, early = null }) {
   const session = await mongoose.startSession();
   session.startTransaction();
   try {
@@ -1316,4 +1347,6 @@ module.exports = {
   adminReassign,
   activateNextQueued,
   isActive,
+  isTransientTxnError,
+  retryTransient,
 };

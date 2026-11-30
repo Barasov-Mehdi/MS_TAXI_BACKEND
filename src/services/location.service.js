@@ -148,13 +148,15 @@ function publicDriverId(id) {
  * saniyədə ~500 coğrafi sorğu. Eyni ~150 m xanadakı müştərilər 2.5 san ərzində EYNİ nəticəni alır, eyni anda
  * gələn eyni sorğular bir DB sorğusunu paylaşır. Hər instansiyanın öz yaddaşında saxlanılır.
  */
-const NEARBY_CACHE_TTL_MS = Number(process.env.NEARBY_CACHE_TTL_MS || 2500);
+const NEARBY_CACHE_TTL_MS = Number(process.env.NEARBY_CACHE_TTL_MS || 6000);
 const NEARBY_CACHE_MAX = 5000;
 const nearbyCache = new Map(); // key -> { at, promise }
 
 function nearbyCacheKey(lat, lng, radius, withBusy) {
-  // ~150 m xana (0.0015°)
-  const cell = (v) => Math.round(v / 0.0015);
+  // ~500 m xana (0.005°). Yük testi: 150 m-lik xanada keş demək olar heç tutmurdu (4 000 açıq tətbiqdə Mongo doldu),
+  // 500 m + 6 san ilə eyni yük rahat keçdi. Xəritədə sürücülərin öz koordinatı dəyişmir, yalnız axtarış mərkəzi yuvarlaqlaşır.
+  const size = Number(process.env.NEARBY_CELL_DEG || 0.005);
+  const cell = (v) => Math.round(v / size);
   return `${cell(lat)}:${cell(lng)}:${radius}:${withBusy ? 1 : 0}`;
 }
 
