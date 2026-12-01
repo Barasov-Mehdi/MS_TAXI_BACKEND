@@ -100,6 +100,9 @@ async function limits() {
     tipsEnabled: st.tipsEnabled !== false,
     destinationFilterEnabled: st.destinationFilterEnabled !== false,
     destinationFilterDailyLimit: Number(st.destinationFilterDailyLimit) || 2,
+    // Tətbiq "Niyə onlayn ola bilmirəm?" kartını düyməyə basmadan göstərsin (POST /online ilə eyni qayda)
+    minimumDriverBalance: Number(st.minimumDriverBalance) || 0,
+    negativeBalanceAllowed: Boolean(st.negativeBalanceAllowed),
   };
 }
 
