@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { Order, OrderStatusHistory, Driver, Customer, Rating, TripEarning, OrderIssue, User } = require('../models');
 const live = require('./liveLocation.service');
+const { ensureUsername } = require('./username.service');
 const { OrderStatus, assertTransition, isActive } = require('../utils/orderStatus');
 const { haversineMeters, point } = require('../utils/geo');
 const { AppError } = require('../utils/errors');
@@ -191,10 +192,9 @@ async function createOrderUnlocked({
     if (existing) return existing;
   }
 
-  // Nömrə ilə qeydiyyatdan keçən müştəri sifariş verməzdən əvvəl istifadəçi adı əlavə etməlidir.
-  if (!user.username) {
-    throw new AppError('USERNAME_REQUIRED', 'Sifariş vermək üçün istifadəçi adı əlavə edin', 422);
-  }
+  // İstifadəçi adı yoxdursa server özü yaradır (əvvəl USERNAME_REQUIRED qaytarılırdı və müştəri ilk sifarişdə
+  // forma doldururdu). Bax: services/username.service.js
+  if (!user.username) await ensureUsername(user);
 
   const active = await Order.findOne({
     customerId: customer._id,

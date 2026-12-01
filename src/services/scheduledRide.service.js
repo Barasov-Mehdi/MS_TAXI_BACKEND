@@ -13,6 +13,7 @@
  * Saat qurşağı: Azərbaycan (UTC+4, yay saatı yoxdur). SCHEDULE_UTC_OFFSET_MIN ilə dəyişdirilə bilər.
  */
 const { ScheduledRide, Customer, User, Order } = require('../models');
+const { ensureUsername } = require('./username.service');
 const { AppError } = require('../utils/errors');
 const { OrderStatus } = require('../utils/orderStatus');
 
@@ -166,7 +167,8 @@ async function list(customerId) {
 }
 
 async function create({ customer, user }, body) {
-  if (!user.username) throw new AppError('USERNAME_REQUIRED', 'Sifariş vermək üçün istifadəçi adı əlavə edin', 422);
+  // İstifadəçi adı yoxdursa avtomatik yaradılır (müştəriyə forma göstərilmir)
+  if (!user.username) await ensureUsername(user);
   const pickup = toPoint(body.pickup);
   const rawStops = Array.isArray(body.stops) ? body.stops : [];
   if (!rawStops.length) throw new AppError('INVALID_POINTS', 'Təyinat seçin', 400);
