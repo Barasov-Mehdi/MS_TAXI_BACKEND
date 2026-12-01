@@ -1,5 +1,6 @@
 const dispatchService = require('../services/dispatch.service');
 const redis = require('../utils/redis');
+const instances = require('../utils/instances');
 
 // Sürücüyə ayrılan müddət (default 20 san) bitən sifarişləri tapıb növbəti sürücüyə keçirir,
 // 3 dəqiqə dolan sifarişləri ləğv edir və konumu köhnəlmiş boş sürücüləri offline edir.
@@ -36,7 +37,7 @@ function startDispatchLoop({ isLeader } = {}) {
     running = true;
     inFlight = (async () => {
       try {
-        await dispatchService.processDueOrders({ claim });
+        await dispatchService.processDueOrders({ claim, partitions: claim ? instances.partitionsFor() : null });
       } catch (e) {
         console.error('dispatch loop failed', e);
       } finally {

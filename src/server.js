@@ -118,6 +118,10 @@ async function start() {
   console.log(`taxi-backend listening on :${config.port}`);
   // Fon işləri yalnız LİDER instansiyada (bir neçə dyno olanda təkrarlanmasın)
   const isLeader = leaderLock.campaign('background-jobs');
+  // Instansiyalar bir-birini Redis-də görür (dispatch hissələri, admin xəritəsi limiti)
+  require('./utils/instances').start();
+  // Sürücü / sifariş keşi: Mongo dəyişiklik axını ilə bütün instansiyalarda dərhal yenilənir
+  require('./services/hotCache.service').start();
   startDispatchLoop({ isLeader });
   // Planlaşdırılmış "Yeniliklər" vaxtı çatanda sürücülərə göndərilir
   require('./services/news.service').startScheduler(undefined, { isLeader });
@@ -147,6 +151,8 @@ async function shutdown(signal) {
     require('./services/news.service').stopScheduler();
     require('./services/scheduledRide.service').stopScheduler();
     require('./services/liveLocation.service').stopCleanup();
+    require('./services/hotCache.service').stop();
+    await require('./utils/instances').stop();
     if (io) await new Promise((resolve) => io.close(resolve));
     if (server.listening) await new Promise((resolve) => server.close(resolve));
     await leaderLock.resignAll();

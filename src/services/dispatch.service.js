@@ -410,21 +410,41 @@ async function claimDueOrder(orderId, now) {
 
 /**
  * claim: true → çox instansiya rejimi (hər server dövrü işlədir, sifarişlər atomik bölüşdürülür).
+ * partitions: bu serverin dispatch hissələri (utils/instances.partitionsFor). Verilibsə server yalnız öz
+ *   hissələrinə baxır — 30 server eyni 100 sifariş üstündə yarışmır. Hissəsi "sahibsiz" qalan (instansiya
+ *   sayı dəyişərkən) və RESCUE_MS-dən çox gecikmiş sifarişləri isə istənilən server xilas edir.
  * false → köhnə rejim (yalnız lider instansiya işlədir).
  */
-async function processDueOrders({ batchSize = 100, claim = false } = {}) {
+const RESCUE_MS = Number(process.env.DISPATCH_RESCUE_MS || 5000);
+async function processDueOrders({ batchSize = 100, claim = false, partitions = null } = {}) {
   const now = new Date();
-  const due = await Order.find({
+  const base = {
     status: OrderStatus.SEARCHING_DRIVER,
     $or: [{ dispatchDueAt: { $lte: now } }, { dispatchDueAt: null }],
-  })
-    .sort({ dispatchDueAt: 1 })
-    .select('_id')
-    .limit(batchSize)
-    .lean();
+  };
+  let due;
+  if (claim && Array.isArray(partitions)) {
+    // Köhnə sifarişlərin hissəsi yoxdur (null) → 0-cı hissənin sahibi götürür
+    const mine = partitions.includes(0) ? [...partitions, null] : partitions;
+    const [own, late] = await Promise.all([
+      Order.find({ ...base, dispatchPartition: { $in: mine } })
+        .sort({ dispatchDueAt: 1 }).select('_id').limit(batchSize).lean(),
+      Order.find({ status: OrderStatus.SEARCHING_DRIVER, dispatchDueAt: { $lte: new Date(now.getTime() - RESCUE_MS) } })
+        .sort({ dispatchDueAt: 1 }).select('_id').limit(20).lean(),
+    ]);
+    const seen = new Set();
+    due = [...own, ...late].filter((o) => {
+      const k = String(o._id);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  } else {
+    due = await Order.find(base).sort({ dispatchDueAt: 1 }).select('_id').limit(batchSize).lean();
+  }
 
-  // Çox instansiyada hamı eyni siyahını alır: qarışdırırıq ki, serverlər eyni sifariş üstündə yarışmasın
-  if (claim) {
+  // Çox instansiyada (hissəsiz rejimdə) hamı eyni siyahını alır: qarışdırırıq ki, serverlər eyni sifariş üstündə yarışmasın
+  if (claim && !Array.isArray(partitions)) {
     for (let i = due.length - 1; i > 0; i -= 1) {
       const k = Math.floor(Math.random() * (i + 1));
       [due[i], due[k]] = [due[k], due[i]];

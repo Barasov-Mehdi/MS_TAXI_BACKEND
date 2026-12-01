@@ -4,6 +4,7 @@ const config = require('../config');
 const { User, Customer, Driver, Order } = require('../models');
 const { setIo } = require('./emitter');
 const locationService = require('../services/location.service');
+const hotCache = require('../services/hotCache.service');
 const chatService = require('../services/chat.service');
 const dispatchService = require('../services/dispatch.service');
 const { sessionMismatch, sessionMismatchError } = require('../utils/session');
@@ -152,9 +153,9 @@ function attachWebsocket(httpServer) {
       socket.data.locAt = now;
       // Ən sıx hadisədir (hər onlayn sürücü 8–15 san-dən bir): yalnız lazım olan sahələr, lean (mongoose sənədi
       // qurulmur — CPU və yaddaş qənaəti). Bütün yazılar location.service-də atomik updateOne ilədir.
-      const d = await Driver.findOne({ userId: user._id })
-        .select('_id cityId isOnline currentOrderId location locationMeta locationUpdatedAt locationFixAt')
-        .lean();
+      // Keş (hotCache): sürücünün sifarişi / onlayn vəziyyəti dəyişəndə Mongo dəyişiklik axını ilə bütün
+      // serverlərdə dərhal silinir. Axın işləmirsə və ya Redis yoxdursa birbaşa Mongo-dan oxunur.
+      const d = await hotCache.driverForLocation(user._id);
       await locationService.updateDriverLocation(d, payload);
       if (typeof cb === 'function') cb({ ok: true });
     }));

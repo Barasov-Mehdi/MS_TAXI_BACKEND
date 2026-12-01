@@ -5,6 +5,7 @@
  *   admin_order            { order }            — sifariş yarandı / statusu dəyişdi
  *   admin_driver           { driver, reason }   — onlayn/oflayn, balans, blok, təsdiq, məlumat dəyişdi
  *   admin_driver_location  { driverId, ... }    — canlı xəritə üçün konum (sürücü başına ~3 san-dən bir)
+ *   admin_driver_locations { items: [ ... ] }   — eyni, PAKET halında (yüksək yükdə, 2 san-dən bir; aşağıya bax)
  *   admin_feedback         { orderId, ... }     — müştəri qiymət/rəy yazdı
  *   admin_issue            { issue }            — səfər problemi bildirildi
  *
@@ -13,10 +14,23 @@
  */
 const DEBOUNCE_MS = 250;
 const LOCATION_EVERY_MS = 3000;
+/**
+ * Admin canlı xəritəsinə BÜTÜN serverlərin cəmi olaraq saniyədə ən çox bu qədər TƏK konum hadisəsi gedir.
+ * Yük testi: 20 000 sürücüdə admin brauzerinə saniyədə ~2 000 hadisə düşür və səhifə donurdu. Limitdən artıq
+ * konumlar itmir: 2 san-dən bir `admin_driver_locations` paketi ilə göndərilir (sürücü başına ən son konum).
+ * Köhnə admin paneli yalnız tək hadisələri dinləyir: az sürücüdə heç nə dəyişmir, çox sürücüdə xəritə bir az
+ * seyrək yenilənir. Paneldə paket hadisəsini də dinləmək kifayətdir (KURULUM.md-də nümunə var).
+ */
+const ADMIN_LOCATION_MAX_PER_SEC = Number(process.env.ADMIN_LOCATION_MAX_PER_SEC || 100);
+const BATCH_EVERY_MS = Number(process.env.ADMIN_LOCATION_BATCH_MS || 2000);
 
 const pendingOrders = new Map(); // orderId -> timer
 const pendingDrivers = new Map(); // driverId -> { timer, reason }
 const lastLocationAt = new Map(); // driverId -> ms
+const overflow = new Map(); // driverId -> { cityId, payload } (paketə düşənlər)
+let windowStart = 0;
+let sentInWindow = 0;
+let batchTimer = null;
 
 const emitter = () => require('./emitter');
 const models = () => require('../models');
@@ -113,7 +127,46 @@ function driverChanged(driver, reason) {
   });
 }
 
-/** Canlı xəritə: konum (sürücü başına seyrəldilmiş). */
+/** Bu instansiyanın saniyəlik payı: ümumi limit / server sayı. */
+function perInstanceQuota() {
+  let n = 1;
+  try {
+    // eslint-disable-next-line global-require
+    n = require('../utils/instances').count();
+  } catch (_) { /* tək instansiya */ }
+  return Math.max(5, Math.floor(ADMIN_LOCATION_MAX_PER_SEC / n));
+}
+
+function takeToken(now) {
+  if (now - windowStart >= 1000) {
+    windowStart = now;
+    sentInWindow = 0;
+  }
+  if (sentInWindow >= perInstanceQuota()) return false;
+  sentInWindow += 1;
+  return true;
+}
+
+function flushBatch() {
+  batchTimer = null;
+  if (!overflow.size) return;
+  const byCity = new Map();
+  overflow.forEach(({ cityId, payload }) => {
+    const k = cityId ? String(cityId) : '';
+    if (!byCity.has(k)) byCity.set(k, []);
+    byCity.get(k).push(payload);
+  });
+  overflow.clear();
+  byCity.forEach((items, k) => {
+    try {
+      emitter().toAdminCity(k || null, 'admin_driver_locations', { items });
+    } catch (e) {
+      console.error('[adminFeed] locations batch', e && e.message);
+    }
+  });
+}
+
+/** Canlı xəritə: konum (sürücü başına seyrəldilmiş; limitdən artığı paketlə). */
 function driverLocation(driver) {
   if (!driver || !driver.location || !Array.isArray(driver.location.coordinates)) return;
   const id = String(driver._id);
@@ -122,19 +175,29 @@ function driverLocation(driver) {
   lastLocationAt.set(id, now);
   const [lng, lat] = driver.location.coordinates;
   if (!lat && !lng) return;
-  try {
-    emitter().toAdminCity(driver.cityId || null, 'admin_driver_location', {
-      driverId: id,
-      lat,
-      lng,
-      heading: driver.locationMeta ? driver.locationMeta.heading : null,
-      speed: driver.locationMeta ? driver.locationMeta.speed : null,
-      isOnline: !!driver.isOnline,
-      busy: !!driver.currentOrderId,
-      at: new Date(now).toISOString(),
-    });
-  } catch (e) {
-    console.error('[adminFeed] location', e && e.message);
+  const payload = {
+    driverId: id,
+    lat,
+    lng,
+    heading: driver.locationMeta ? driver.locationMeta.heading : null,
+    speed: driver.locationMeta ? driver.locationMeta.speed : null,
+    isOnline: !!driver.isOnline,
+    busy: !!driver.currentOrderId,
+    at: new Date(now).toISOString(),
+  };
+  if (!overflow.has(id) && takeToken(now)) {
+    try {
+      emitter().toAdminCity(driver.cityId || null, 'admin_driver_location', payload);
+    } catch (e) {
+      console.error('[adminFeed] location', e && e.message);
+    }
+    return;
+  }
+  // Limit doludur: paketə (eyni sürücünün köhnə konumu yenisi ilə əvəzlənir)
+  overflow.set(id, { cityId: driver.cityId || null, payload });
+  if (!batchTimer) {
+    batchTimer = setTimeout(flushBatch, BATCH_EVERY_MS);
+    if (batchTimer.unref) batchTimer.unref();
   }
 }
 
@@ -177,6 +240,11 @@ function _reset() {
   pendingOrders.clear();
   pendingDrivers.clear();
   lastLocationAt.clear();
+  overflow.clear();
+  if (batchTimer) clearTimeout(batchTimer);
+  batchTimer = null;
+  windowStart = 0;
+  sentInWindow = 0;
 }
 
-module.exports = { orderChanged, driverChanged, driverLocation, feedback, issue, _reset };
+module.exports = { orderChanged, driverChanged, driverLocation, feedback, issue, _reset, _flushBatch: flushBatch };

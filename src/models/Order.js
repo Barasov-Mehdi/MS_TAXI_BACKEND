@@ -106,6 +106,9 @@ const orderSchema = new mongoose.Schema(
     dispatchDueAt: { type: Date, default: null },
     // Çox instansiya rejimi: sifarişi hazırda emal edən serverin qısa müddətli kilidi (dispatch.service.claimDueOrder)
     dispatchClaimUntil: { type: Date, default: null },
+    // Çox instansiya: sifarişin dispatch hissəsi (0..63). Hər server yalnız öz hissələrindəki sifarişlərə baxır
+    // (utils/instances.partitionsFor). Köhnə sifarişlərdə null → 0-cı hissə sayılır.
+    dispatchPartition: { type: Number, default: () => Math.floor(Math.random() * 64) },
     // Optimistic lock: eyni anda iki proseslərin sifarişi iki dəfə növbəti sürücüyə keçirməsinin qarşısını alır
     dispatchSeq: { type: Number, default: 0 },
     acceptedAt: Date,

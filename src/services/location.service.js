@@ -6,6 +6,7 @@ const realtime = require('../websocket/emitter');
 const adminFeed = require('../websocket/adminFeed');
 const { Order } = require('../models');
 const live = require('./liveLocation.service');
+const hotCache = require('./hotCache.service');
 
 const { AppError } = require('../utils/errors');
 
@@ -92,7 +93,8 @@ async function afterDriverLocation(driver, fix, settings, prevCoords, addMeters)
   const { latitude, longitude, accuracy, heading, speed, ts } = fix;
   if (!driver.currentOrderId) return;
   // Yalnız lazım olan sahələr, BİR sorğu ilə.
-  const order = await Order.findById(driver.currentOrderId).select('customerId status destination').lean();
+  // Keşdən (hotCache): sifarişin statusu / təyinatı dəyişəndə bütün serverlərdə dərhal silinir
+  const order = await hotCache.orderForLocation(driver.currentOrderId);
   // Faktiki yol (odometr): yalnız səfər zamanı, dəqiq GPS ilə və real hərəkətdə (sıçrayışlar atılır)
   if (order && order.status === 'TRIP_STARTED') {
     const step = odometerStep(prevCoords, latitude, longitude, accuracy);
