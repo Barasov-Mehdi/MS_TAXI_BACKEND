@@ -230,7 +230,10 @@ async function createOrderUnlocked({
   });
   // Qiymət həmişə serverdə hesablanır; müştəridən qiymət qəbul edilmir.
   // Avtomatik tələb çarpanı (ayar söndürülüdürsə 1): qiymət təklifi ilə eyni xanadan, eyni keşdən gəlir.
-  const demandMultiplier = await surgeService.getDemandMultiplier(pickup.lat, pickup.lng).catch(() => 1);
+  // Müştərinin öz axtarılan sifarişləri tələb sayılmır (öz sifarişi üzündən baha ödəməsin)
+  const demandMultiplier = await surgeService
+    .getDemandMultiplier(pickup.lat, pickup.lng, { customerId: customer && customer._id })
+    .catch(() => 1);
   const tripInput = { distanceMeters, durationMin, stopCount: stopList.length - 1, vehicleType, demandMultiplier };
 
   const quote = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: 0 });

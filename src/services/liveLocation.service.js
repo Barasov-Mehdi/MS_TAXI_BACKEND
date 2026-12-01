@@ -58,6 +58,24 @@ async function checkVersion(c) {
   }
 }
 
+/**
+ * Server açılarkən çağırılır: Redis qoşulmasını və versiya yoxlamasını GÖZLƏYİR (ən çox timeoutMs).
+ * Əks halda açılışdan sonrakı ilk konumlar yalnız Mongo-ya yazılırdı və Redis-dən axtarış həmin sürücüləri
+ * növbəti konuma qədər (8–15 san) görmürdü (canlı test: ən yaxın sürücü təklif almadı).
+ */
+async function init(timeoutMs = 5000) {
+  if (switchedOff() || !redis.enabled()) return false;
+  const c = client();
+  const until = Date.now() + timeoutMs;
+  while (c && !c.isReady && Date.now() < until) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  if (!c || !c.isReady) return false;
+  await checkVersion(c);
+  return ready();
+}
+
 /** Redis canlı konum üçün istifadəyə hazırdır. */
 function ready() {
   if (switchedOff() || !redis.enabled()) return false;
@@ -307,6 +325,7 @@ function stopCleanup() {
 }
 
 module.exports = {
+  init,
   ready,
   get,
   getMany,

@@ -395,7 +395,9 @@ async function findNearbyDriversUncached({ latitude, longitude, radiusM, include
   const withBusy = includeBusy === true || includeBusy === 'true' || includeBusy === 1;
   if (live.ready()) {
     try {
-      return await findNearbyDriversLive(lat, lng, radius, withBusy);
+      const fromLive = await findNearbyDriversLive(lat, lng, radius, withBusy);
+      // Boşdursa Mongo ilə də yoxlanılır (Redis yenidən qoşulanda konum hələ yalnız Mongo-da ola bilər)
+      if (fromLive.length) return fromLive;
     } catch (_) {
       // Redis əlçatan deyil: köhnə yol (Mongo coğrafi sorğusu)
     }

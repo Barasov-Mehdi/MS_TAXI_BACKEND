@@ -276,7 +276,9 @@ router.post('/orders/quote', async (req, res, next) => {
     });
     const quotes = {};
     // Avtomatik tələb çarpanı: sifariş yaradılanda eyni xana / eyni keşdən gəlir (qiymət üst-üstə düşür)
-    const demand = await surgeService.getDemandInfo(pickup.lat, pickup.lng).catch(() => ({ multiplier: 1 }));
+    const demand = await surgeService
+      .getDemandInfo(pickup.lat, pickup.lng, { customerId: req.customer && req.customer._id })
+      .catch(() => ({ multiplier: 1 }));
     for (const vehicleType of types) {
       const q = await pricingService.calculateTripPrice({
         ...metrics,

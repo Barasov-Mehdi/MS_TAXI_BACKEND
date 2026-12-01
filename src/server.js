@@ -114,6 +114,8 @@ async function start() {
   await require('./services/pricing.service').migrateLegacyVehicleTypes().catch((e) => console.error('[pricing] migrate failed', e));
   // Qazanc jurnalı köhnə sifarişlərdən bir dəfə doldurulur (xəta serverin qalxmasına mane olmasın)
   await require('./services/earnings.service').backfillOnce().catch((e) => console.error('[earnings] backfill failed', e));
+  // Canlı konum (Redis) hazır olmadan sorğu qəbul etmirik: ilk konumlar da Redis-ə yazılsın
+  await require('./services/liveLocation.service').init();
   await new Promise((resolve) => server.listen(config.port, resolve));
   console.log(`taxi-backend listening on :${config.port}`);
   // Fon işləri yalnız LİDER instansiyada (bir neçə dyno olanda təkrarlanmasın)

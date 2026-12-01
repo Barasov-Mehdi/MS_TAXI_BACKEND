@@ -248,7 +248,9 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
       nearby = null; // Redis əlçatan deyil: köhnə yol
     }
   }
-  if (!nearby) nearby = await nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fixCutoff });
+  // Redis-də namizəd yoxdursa Mongo ilə də yoxlanılır: Redis yenidən qoşulanda / açılışdan dərhal sonra sürücünün
+  // konumu hələ yalnız Mongo-da ola bilər — "sürücü tapılmadı" yalnız hər iki mənbə boş olanda deyilir.
+  if (!nearby || !nearby.length) nearby = await nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fixCutoff });
 
   const candidates = [];
   const skipped = [];

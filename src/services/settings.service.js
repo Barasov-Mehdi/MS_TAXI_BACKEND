@@ -85,6 +85,9 @@ const DEFAULTS = {
   // Nisbət bu həddən yuxarı olanda çarpan artmağa başlayır; hər +1 nisbət üçün çarpan +autoSurgeSlope
   autoSurgeThreshold: 1.5,
   autoSurgeSlope: 0.25,
+  // Surge yalnız BAŞQA müştərilərin ən azı bu qədər axtarılan sifarişi olanda başlayır (kiçik şəhərdə 1–2 sifariş
+  // qiyməti qaldırmasın). 0 → minimum yoxdur.
+  autoSurgeMinDemand: 3,
 
   // ---- Bahşiş (nağd, komissiyasız) ----
   tipsEnabled: true,
