@@ -77,6 +77,24 @@ router.get('/me', async (req, res, next) => {
 });
 
 /** İdarə paneli: əsas göstəricilər (regional admin üçün öz şəhəri). */
+const ORDER_COUNT_CAP = Number(process.env.ADMIN_ORDER_COUNT_CAP || 10000);
+
+/** Verilmiş sifariş id-lərindən adminin əhatəsinə düşənlər (Set<string>). */
+async function scopedOrderIdSet(orderIds, scope) {
+  const uniq = [...new Set((orderIds || []).filter(Boolean).map(String))];
+  if (!uniq.length) return new Set();
+  const rows = await Order.find({ $and: [{ _id: { $in: uniq } }, scope] }).select('_id').lean();
+  return new Set(rows.map((r) => String(r._id)));
+}
+
+/** Açıq problemlərin sayı (regional admin: yalnız öz şəhərinin sifarişləri). Açıq problem sayı azdır. */
+async function countOpenIssues(orderScope) {
+  if (!orderScope || !Object.keys(orderScope).length) return OrderIssue.countDocuments({ status: 'OPEN' });
+  const open = await OrderIssue.find({ status: 'OPEN' }).select('orderId').limit(5000).lean();
+  const allowed = await scopedOrderIdSet(open.map((i) => i.orderId), orderScope);
+  return open.filter((i) => allowed.has(String(i.orderId))).length;
+}
+
 router.get('/stats', async (req, res, next) => {
   try {
     const { isSuper, cityId } = scopeOf(req);
@@ -107,12 +125,10 @@ router.get('/stats', async (req, res, next) => {
         { $group: { _id: null, n: { $sum: '$unreadForAdmin' } } },
       ]),
       DriverDeleteRequest.countDocuments({ status: 'PENDING', ...(isSuper ? {} : { cityId: new mongoose.Types.ObjectId(cityId) }) }),
-      OrderIssue.countDocuments({
-        status: 'OPEN',
-        ...(ids ? { orderId: { $in: await Order.find({ driverId: { $in: ids } }).distinct('_id') } } : {}),
-      }),
+      countOpenIssues(orderScope),
       Order.countDocuments({ ...orderScope, status: 'SEARCHING_DRIVER' }),
-      Order.countDocuments({ ...orderScope, status: 'EXPIRED', updatedAt: { $gte: today } }),
+      // Sifariş yarandıqdan ən çox bir neçə dəqiqə sonra EXPIRED olur: createdAt indeksli sahədir (updatedAt hər yazıda dəyişir)
+      Order.countDocuments({ ...orderScope, status: 'EXPIRED', createdAt: { $gte: today } }),
       DriverDocument.distinct('driverId', { status: 'PENDING', ...(ids ? { driverId: { $in: ids } } : {}) }).then((l) => l.length),
     ]);
     // Son 7 gün (qrafik üçün)
@@ -207,11 +223,15 @@ router.get('/orders', async (req, res, next) => {
     if (scope) and.push(scope);
     if (and.length) q.$and = and;
     const { skip, limit, page } = views.paging(req.query);
-    const [orders, total] = await Promise.all([
+    // Milyonlarla sifarişdə dəqiq ümumi say hər səhifədə bütün uyğun sənədləri sayırdı: say ORDER_COUNT_CAP-də
+    // dayanır (totalCapped: true → panel "10 000+" göstərə bilər). Səhifələmə bu həddə qədər işləyir.
+    const [orders, counted] = await Promise.all([
       Order.find(q).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
-      Order.countDocuments(q),
+      Order.countDocuments(q, { limit: ORDER_COUNT_CAP + 1 }),
     ]);
-    ok(res, { orders: await views.enrichOrders(orders), total, page, limit });
+    const totalCapped = counted > ORDER_COUNT_CAP;
+    const total = totalCapped ? ORDER_COUNT_CAP : counted;
+    ok(res, { orders: await views.enrichOrders(orders), total, totalCapped, page, limit });
   } catch (e) { next(e); }
 });
 
@@ -735,9 +755,16 @@ router.post('/drivers/:id/wallet/adjustment', requireSuperAdmin, async (req, res
 router.get('/issues', async (req, res, next) => {
   try {
     const q = {};
-    const ids = await scopedDriverIds(req);
-    if (ids) q.orderId = { $in: await Order.find({ driverId: { $in: ids } }).distinct('_id') };
-    ok(res, { issues: await OrderIssue.find(q).sort({ createdAt: -1 }).limit(100) });
+    const scope = await scopedOrderFilter(req);
+    if (!scope) {
+      ok(res, { issues: await OrderIssue.find(q).sort({ createdAt: -1 }).limit(100) });
+      return;
+    }
+    // Regional admin: əvvəl şəhərin BÜTÜN sifariş id-ləri yüklənirdi (milyonlarla sifarişdə 16 MB limiti / yavaşlıq).
+    // İndi son problemlər götürülür və yalnız onların sifarişləri şəhər üzrə yoxlanılır.
+    const recent = await OrderIssue.find(q).sort({ createdAt: -1 }).limit(1000);
+    const allowed = await scopedOrderIdSet(recent.map((i) => i.orderId), scope);
+    ok(res, { issues: recent.filter((i) => allowed.has(String(i.orderId))).slice(0, 100) });
   } catch (e) { next(e); }
 });
 

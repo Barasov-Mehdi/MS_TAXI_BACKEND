@@ -35,6 +35,45 @@ const withUpload = (req, res, next) =>
 
 router.use(authenticate, requireRoles('DRIVER'));
 
+// ---- /me əlavə məlumat keşi ----
+// Köhnə tətbiq versiyaları /me-ni hər 5 san çağırır; hər çağırış ~6 əlavə Mongo sorğusu idi (avtomobil, şəhər,
+// oxunmamış dəstək / xəbər, sənədlər). Bunlar nadir dəyişir: sürücü üzrə ME_EXTRAS_TTL_MS keşlənir. Sürücünün özü
+// (onlayn, balans, sifariş) həmişə təzədir. Sürücü özü nəyisə dəyişəndə (istənilən GET olmayan sorğu) keş silinir.
+const ME_EXTRAS_TTL_MS = Number(process.env.DRIVER_ME_CACHE_MS || 20000);
+const ME_EXTRAS_MAX = 50000;
+const meExtrasCache = new Map(); // driverId -> { at, promise }
+router.use((req, res, next) => {
+  if (req.method !== 'GET' && req.driver) meExtrasCache.delete(String(req.driver._id));
+  next();
+});
+function meExtras(driverDoc) {
+  const key = String(driverDoc._id);
+  const now = Date.now();
+  const hit = ME_EXTRAS_TTL_MS > 0 && meExtrasCache.get(key);
+  if (hit && now - hit.at < ME_EXTRAS_TTL_MS) return hit.promise;
+  const promise = (async () => {
+    const [vehicle, city, supportUnread, newsUnread, docs] = await Promise.all([
+      loadVehicle(driverDoc),
+      cityService.getCity(driverDoc.cityId),
+      supportService.unreadForDriver(driverDoc._id),
+      newsService.unreadForDriver(driverDoc),
+      documentService.listForDriver(driverDoc._id),
+    ]);
+    return { vehicle, city: cityService.publicCity(city), supportUnread, newsUnread, documents: docs.summary, cityId: String(driverDoc.cityId || ''), vehicleId: String(driverDoc.vehicleId || '') };
+  })();
+  promise.catch(() => meExtrasCache.delete(key));
+  if (ME_EXTRAS_TTL_MS > 0) {
+    if (meExtrasCache.size >= ME_EXTRAS_MAX) {
+      for (const [k, v] of meExtrasCache) {
+        if (now - v.at >= ME_EXTRAS_TTL_MS || meExtrasCache.size >= ME_EXTRAS_MAX) meExtrasCache.delete(k);
+        else break;
+      }
+    }
+    meExtrasCache.set(key, { at: now, promise });
+  }
+  return promise;
+}
+
 /**
  * Sürücüyə qaytarılan sifarişlərə sərnişinin adı və telefonu əlavə edir.
  * Order yalnız customerId (Customer sənədi) saxlayır; ad/telefon Customer.userId → User-dədir.
@@ -114,17 +153,23 @@ router.get('/me', async (req, res, next) => {
     // Köhnə sənədlərdə radius admin həddindən böyük ola bilər (məs. 45000 → tətbiqdə "45.0 km"):
     // axtarışda onsuz da maxDriverRadius ilə məhdudlaşır, ona görə tətbiqə real işləyən dəyər qaytarılır.
     if (lim.maxDriverRadius && driver.radiusMeters > lim.maxDriverRadius) driver.radiusMeters = lim.maxDriverRadius;
+    let extras = await meExtras(req.driver);
+    // Şəhər / avtomobil admin tərəfindən dəyişibsə keş köhnədir: dərhal yenilə
+    if (extras.cityId !== String(req.driver.cityId || '') || extras.vehicleId !== String(req.driver.vehicleId || '')) {
+      meExtrasCache.delete(String(req.driver._id));
+      extras = await meExtras(req.driver);
+    }
     ok(res, {
       user: publicUser(req.user),
       driver,
-      vehicle: await loadVehicle(req.driver),
+      vehicle: extras.vehicle,
       limits: lim,
       // Şəhər + ofis məlumatı ("Ofislə əlaqə" bölməsi). null → sürücü şəhər seçməlidir.
-      city: cityService.publicCity(await cityService.getCity(req.driver.cityId)),
-      supportUnread: await supportService.unreadForDriver(req.driver._id),
+      city: extras.city,
+      supportUnread: extras.supportUnread,
       // "Yeniliklər" bölməsində oxunmamış elan sayı
-      newsUnread: await newsService.unreadForDriver(req.driver),
-      documents: (await documentService.listForDriver(req.driver._id)).summary,
+      newsUnread: extras.newsUnread,
+      documents: extras.documents,
       // Texniki işlər rejimi: tətbiq 5 san-lik sinxronizasiyada da görür (socket hadisəsi itsə belə)
       maintenance: await maintenance.getStatus().catch(() => ({ enabled: false, message: '', until: null })),
     });

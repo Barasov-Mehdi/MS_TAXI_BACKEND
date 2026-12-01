@@ -22,6 +22,7 @@ const DURATION = Number(process.env.DURATION || 120);
 const TRIP_S = Number(process.env.TRIP_S || 20);
 const RAMP_S = Number(process.env.RAMP_S || 20);
 const LABEL = process.env.LABEL || 'run';
+const SYNC_MODE = process.env.SYNC_MODE || 'new'; // old: köhnə sürücü tətbiqi (hər 5 san REST)
 
 const acc = JSON.parse(fs.readFileSync(path.join(__dirname, 'accounts.json'), 'utf8'));
 const CENTER = { lat: 40.4093, lng: 49.8671 };
@@ -86,6 +87,27 @@ class SimDriver {
     };
     this.s.on('connect', () => this.sendLocation());
     loop();
+    this.syncLoop();
+  }
+  // Tətbiqin REST ehtiyat sinxronizasiyası (DriverContext): SYNC_MODE=old → köhnə versiyalar (hər 5 san /me +
+  // /offers/current), standart → yeni versiya (soket bağlıdırsa /offers/current 15 san, /me 60 san).
+  async syncLoop() {
+    let lastMe = 0;
+    let lastOffer = 0;
+    await sleep(Math.random() * 5000);
+    while (!stopping) {
+      const now = Date.now();
+      const live = this.s.connected && SYNC_MODE !== 'old';
+      if (!live || now - lastMe >= 60000) {
+        lastMe = now;
+        await api('GET /drivers/me', 'GET', '/drivers/me', this.token, null, this.base);
+      }
+      if (!live || now - lastOffer >= 15000) {
+        lastOffer = now;
+        await api('GET /drivers/offers/current', 'GET', '/drivers/offers/current', this.token, null, this.base);
+      }
+      await sleep(5000);
+    }
   }
   sendLocation() {
     if (!this.s.connected) return;

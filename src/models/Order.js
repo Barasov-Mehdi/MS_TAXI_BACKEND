@@ -158,6 +158,18 @@ orderSchema.index({ status: 1, currentOfferDriverId: 1 });
 orderSchema.index({ offeredToDriverIds: 1, createdAt: -1 });
 // Admin: uşaq rejimli sifarişlər
 orderSchema.index({ childMode: 1, createdAt: -1 }, { partialFilterExpression: { childMode: true } });
+// ---- Milyonlarla sifariş üçün (admin paneli, hesabatlar, sürücü / şəhər tarixçəsi, isti zonalar) ----
+// Bunlar olmadan admin statistikası və siyahısı hər açılışda bütün kolleksiyanı skan edirdi.
+orderSchema.index({ createdAt: -1 });
+orderSchema.index({ completedAt: -1 });
+orderSchema.index({ cancelledAt: -1 });
+orderSchema.index({ startedAt: -1 });
+orderSchema.index({ cityId: 1, createdAt: -1 });
+orderSchema.index({ driverId: 1, createdAt: -1 });
+// Surge və isti zonalar: son N dəqiqənin sifarişləri + götürmə nöqtəsi (əvvəl bütün tarixçə üzrə coğrafi sorğu idi)
+orderSchema.index({ createdAt: 1, pickup: '2dsphere' });
+// Status + tarix: "bu gün cavabsız qalanlar" sayı və arxivləmə işi
+orderSchema.index({ status: 1, createdAt: 1 });
 // Eyni Idempotency-Key ilə paralel sorğular iki sifariş yarada bilməsin.
 orderSchema.index(
   { customerId: 1, idempotencyKey: 1 },

@@ -18,5 +18,8 @@ const schema = new mongoose.Schema({
 }, { timestamps: true });
 
 schema.index({ idempotencyKey: 1 }, { unique: true });
+// Sürücü balans tarixçəsi və sifarişə görə komissiya axtarışı
+schema.index({ driverId: 1, createdAt: -1 });
+schema.index({ referenceId: 1 });
 
 module.exports = mongoose.model('WalletTransaction', schema);

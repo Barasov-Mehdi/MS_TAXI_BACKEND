@@ -129,6 +129,8 @@ async function start() {
   require('./services/news.service').startScheduler(undefined, { isLeader });
   // Planlı (avtomatik) sifarişlər: vaxtı çatanda sifariş yaradılır, 15 dəq əvvəl xatırlatma
   require('./services/scheduledRide.service').startScheduler(undefined, { isLeader });
+  // Köhnə bitmiş sifarişlərin arxivi (ORDER_ARCHIVE_AFTER_DAYS verilibsə; yalnız liderdə)
+  require('./services/archive.service').startScheduler(undefined, { isLeader });
   // Redis-dəki canlı konum: uzun müddət konum göndərməyən sürücülər axtarışdan çıxarılır (yalnız liderdə)
   require('./services/liveLocation.service').startCleanup({ isLeader });
 }
@@ -152,6 +154,8 @@ async function shutdown(signal) {
     await stopDispatchLoop();
     require('./services/news.service').stopScheduler();
     require('./services/scheduledRide.service').stopScheduler();
+    require('./services/archive.service').stopScheduler();
+    await require('./services/archive.service').close();
     require('./services/liveLocation.service').stopCleanup();
     require('./services/hotCache.service').stop();
     await require('./utils/instances').stop();

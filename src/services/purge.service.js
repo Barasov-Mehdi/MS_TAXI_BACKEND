@@ -118,6 +118,8 @@ async function purgeDriver(driverId, { admin = null, withOrders = false, reason 
   } else {
     await Order.updateMany({ driverId: id }, { $set: { driverId: null } });
   }
+  // Arxivdəki köhnə sifarişlər də (archive.service)
+  ordersDeleted += await require('./archive.service').purgePerson({ driverId: id, senderIds: userId ? [userId] : [] }, withOrders);
   await Order.updateMany({ currentOfferDriverId: id }, { $set: { currentOfferDriverId: null } });
   await Order.updateMany(
     { $or: [{ offeredToDriverIds: id }, { rejectedDriverIds: id }] },
@@ -200,6 +202,8 @@ async function purgeCustomer(customerId, { admin = null, withOrders = false, rea
       { $set: { 'passenger.name': '', 'passenger.phone': '', idempotencyKey: null } }
     );
   }
+  // Arxivdəki köhnə sifarişlər də (archive.service)
+  ordersDeleted += await require('./archive.service').purgePerson({ customerId: id, senderIds: userId ? [userId] : [] }, withOrders);
 
   // Müştəriyə aid qeydlər
   await Promise.all([

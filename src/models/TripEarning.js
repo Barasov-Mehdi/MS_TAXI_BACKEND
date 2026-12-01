@@ -34,5 +34,7 @@ const schema = new mongoose.Schema(
 
 schema.index({ orderId: 1 }, { unique: true });
 schema.index({ driverId: 1, completedAt: -1 });
+// Admin hesabatları / statistikası tarix aralığı üzrə
+schema.index({ completedAt: -1 });
 
 module.exports = mongoose.model('TripEarning', schema);
