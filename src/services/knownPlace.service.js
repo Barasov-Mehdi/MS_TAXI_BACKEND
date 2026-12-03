@@ -177,6 +177,11 @@ async function searchCached(query, near, { limit = 10, kinds = null } = {}) {
   return list.map((r) => ({ ...r, distanceM: Math.round(haversineMeters(near, { lat: r.lat, lng: r.lng })) }));
 }
 
+/** Admin yeni yer əlavə edəndə: axtarış dərhal yenilənsin. */
+function clearSearchCache() {
+  searchCache.clear();
+}
+
 // Ev nömrəsi kimi görünən söz: "12", "12a", "5б". Tək rəqəmli sorğu ("12") küçəsiz mənasızdır.
 function houseNumberToken(tokens) {
   if (tokens.length < 2) return null;
@@ -486,6 +491,9 @@ module.exports = {
   adminUpdate,
   adminRemove,
   searchCached,
+  clearSearchCache,
+  forgetHouseTileAt,
+  SETTLEMENT_MAX_M,
   validPoint,
   textScore,
   validTile,

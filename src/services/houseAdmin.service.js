@@ -1,0 +1,225 @@
+/**
+ * Admin paneli — "Ev nömrələri" bölməsi: evləri xəritədə tez-tez əlavə etmək / düzəltmək.
+ *
+ * İş axını (paneldə): bölgə seçilir → küçə seçilir → başlanğıc nömrə və addım (1 və ya 2) →
+ * xəritədə hər klik bir ev əlavə edir, nömrə avtomatik artır. Evlər KnownPlace (kind = address)
+ * kimi saxlanılır: müştəri axtarışında, "olduğum yer" ünvanında və tətbiq xəritələrində dərhal görünür.
+ */
+const mongoose = require('mongoose');
+const { KnownPlace } = require('../models');
+const { AppError } = require('../utils/errors');
+const { tokensOf, normalizeText, queryTokens, escapeRegex } = require('../utils/placeText');
+const { haversineMeters } = require('../utils/geo');
+const knownPlaces = require('./knownPlace.service');
+const { houseNumberFromName } = require('../utils/osmPlaces');
+
+const MAX_BOX_DEG = 0.12; // ~13 km: bundan böyük sahə üçün evlər qaytarılmır (yaxınlaşdırın)
+const BOX_LIMIT = 4000;
+const DUPLICATE_RADIUS_M = 400; // eyni küçədə eyni nömrə bu məsafədədirsə — təkrar
+const NUMBER_RE = /^[0-9]{1,5}[A-Za-zƏəÇçŞşÖöÜüĞğİıА-Яа-я]?(?:[/-][0-9]{1,4}[A-Za-zА-Яа-я]?)?$/;
+
+function num(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Sahə: {minLat, minLng, maxLat, maxLng}. Yanlış və ya çox böyükdürsə xəta. */
+function parseBox(q) {
+  const b = { minLat: num(q.minLat), minLng: num(q.minLng), maxLat: num(q.maxLat), maxLng: num(q.maxLng) };
+  if (Object.values(b).some((v) => v == null) || b.minLat >= b.maxLat || b.minLng >= b.maxLng) {
+    throw new AppError('VALIDATION_ERROR', 'Yanlış sahə', 400);
+  }
+  if (b.maxLat - b.minLat > MAX_BOX_DEG || b.maxLng - b.minLng > MAX_BOX_DEG) {
+    throw new AppError('AREA_TOO_LARGE', 'Sahə çox böyükdür — xəritəni yaxınlaşdırın', 400);
+  }
+  return b;
+}
+
+const polygonOf = (b) => ({
+  type: 'Polygon',
+  coordinates: [[[b.minLng, b.minLat], [b.maxLng, b.minLat], [b.maxLng, b.maxLat], [b.minLng, b.maxLat], [b.minLng, b.minLat]]],
+});
+
+/** Köhnə importda "street" sahəsi yoxdur: "Nizami küçəsi 12" → "Nizami küçəsi" ("Aptek, X 12" → "X"). */
+function streetFromName(name, houseNumber) {
+  const tail = String(name || '').split(', ').pop().trim();
+  if (houseNumber && tail.endsWith(` ${houseNumber}`)) return tail.slice(0, -houseNumber.length - 1).trim();
+  return '';
+}
+
+/** Paneldə göstərilən ev forması. */
+function toHouse(p) {
+  const [lng, lat] = p.location.coordinates;
+  const houseNumber = p.houseNumber || houseNumberFromName(p.name) || '';
+  return {
+    id: String(p._id),
+    houseNumber,
+    street: p.street || streetFromName(p.name, houseNumber),
+    name: p.name,
+    address: p.address || '',
+    lat,
+    lng,
+    source: p.source,
+    active: p.active !== false,
+  };
+}
+
+/** Sahədəki bütün evlər (gizlədilmiş OSM evləri də — "Gizli" kimi göstərilir). */
+async function housesInBox(query) {
+  const b = parseBox(query || {});
+  const rows = await KnownPlace.find({
+    $or: [{ houseNumber: { $type: 'string' } }, { kind: 'address' }],
+    location: { $geoWithin: { $geometry: polygonOf(b) } },
+  })
+    .select('name address houseNumber street location source active')
+    .limit(BOX_LIMIT)
+    .lean();
+  const houses = rows.filter((p) => p.location && Array.isArray(p.location.coordinates)).map(toHouse);
+  return { houses, truncated: rows.length >= BOX_LIMIT };
+}
+
+/**
+ * Küçə seçimi: nöqtəyə yaxın küçələr (və kəndlər — kənddə küçə adı olmaya bilər, "Car 12" kimi).
+ * q verilibsə ada görə süzülür.
+ */
+async function streetsNear({ lat, lng, q }) {
+  const pt = knownPlaces.validPoint(lat, lng);
+  if (!pt) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
+  const query = { active: true, kind: { $in: ['street', 'village', 'district'] } };
+  const tokens = queryTokens(q || '');
+  if (tokens.length) query.$and = tokens.map((t) => ({ tokens: { $regex: `^${escapeRegex(t)}` } }));
+  const rows = await KnownPlace.aggregate([
+    {
+      $geoNear: {
+        near: { type: 'Point', coordinates: [pt.lng, pt.lat] },
+        distanceField: 'distanceM',
+        maxDistance: tokens.length ? 15000 : 3000,
+        spherical: true,
+        query,
+      },
+    },
+    { $limit: 60 },
+    { $project: { name: 1, address: 1, kind: 1, distanceM: 1 } },
+  ]);
+  // OSM-də eyni küçə bir neçə parça ola bilər: ad üzrə bir dəfə (ən yaxını)
+  const seen = new Set();
+  const out = [];
+  rows.forEach((r) => {
+    const key = normalizeText(r.name);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ name: r.name, address: r.address || '', kind: r.kind, distanceM: Math.round(r.distanceM) });
+  });
+  return out.slice(0, 20);
+}
+
+/** Nöqtənin aid olduğu kənd / məhəllə / şəhər adı (evin alt sətri üçün). */
+async function settlementName(pt) {
+  const rows = await KnownPlace.aggregate([
+    {
+      $geoNear: {
+        near: { type: 'Point', coordinates: [pt.lng, pt.lat] },
+        distanceField: 'distanceM',
+        maxDistance: knownPlaces.SETTLEMENT_MAX_M.city,
+        spherical: true,
+        query: { active: true, kind: { $in: ['village', 'district', 'city'] } },
+      },
+    },
+    { $limit: 10 },
+    { $project: { name: 1, kind: 1, distanceM: 1 } },
+  ]);
+  const local = rows.find((r) => r.kind !== 'city' && r.distanceM <= knownPlaces.SETTLEMENT_MAX_M[r.kind]);
+  const city = rows.find((r) => r.kind === 'city');
+  return [local && local.name, city && city.name].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i);
+}
+
+function cleanHouse(body, { partial = false } = {}) {
+  const out = {};
+  if (body.street !== undefined || !partial) {
+    const street = String(body.street || '').trim().replace(/\s+/g, ' ');
+    if (!street) throw new AppError('VALIDATION_ERROR', 'Küçə (və ya kənd) adını yazın', 400);
+    out.street = street.slice(0, 200);
+  }
+  if (body.houseNumber !== undefined || !partial) {
+    const n = String(body.houseNumber || '').trim().replace(/\s+/g, '').toUpperCase();
+    if (!NUMBER_RE.test(n)) throw new AppError('VALIDATION_ERROR', 'Ev nömrəsi düzgün deyil (məs. 12, 12A, 12/3)', 400);
+    out.houseNumber = n;
+  }
+  if (body.lat !== undefined || body.lng !== undefined || !partial) {
+    const pt = knownPlaces.validPoint(body.lat, body.lng);
+    if (!pt) throw new AppError('INVALID_LOCATION', 'Xəritədə nöqtə seçin', 400);
+    out.pt = pt;
+  }
+  return out;
+}
+
+/** Eyni küçədə eyni nömrə yaxında varsa — təkrar. */
+async function findDuplicate({ street, houseNumber, pt }, exceptId) {
+  const rows = await KnownPlace.find({
+    active: true,
+    houseNumber,
+    location: { $geoWithin: { $centerSphere: [[pt.lng, pt.lat], DUPLICATE_RADIUS_M / 6378100] } },
+  })
+    .select('name street houseNumber location')
+    .limit(20)
+    .lean();
+  const want = normalizeText(street);
+  return rows.find((r) => String(r._id) !== String(exceptId || '') && normalizeText(r.street || r.name).startsWith(want)) || null;
+}
+
+function fill(doc, { street, houseNumber, pt }, area) {
+  doc.street = street;
+  doc.houseNumber = houseNumber;
+  // Məkanın (aptek, mağaza) öz adı saxlanılır; adi ev "Küçə Nömrə" adlanır
+  if (doc.kind !== 'poi') doc.name = `${street} ${houseNumber}`;
+  if (area !== undefined) doc.address = area.filter((a) => normalizeText(a) !== normalizeText(street)).join(', ').slice(0, 300);
+  doc.location = { type: 'Point', coordinates: [pt.lng, pt.lat] };
+  doc.tokens = [...new Set([...(doc.kind === 'poi' ? doc.tokens || [] : []), ...tokensOf(doc.name, doc.address, street, houseNumber)])];
+}
+
+async function createHouse(body) {
+  const data = cleanHouse(body || {});
+  const dup = await findDuplicate(data);
+  if (dup) throw new AppError('HOUSE_EXISTS', `${dup.name} artıq var`, 409, toHouse(dup));
+  const doc = { kind: 'address', source: 'admin', active: true, rank: 0 };
+  fill(doc, data, await settlementName(data.pt));
+  const place = await KnownPlace.create(doc);
+  knownPlaces.forgetHouseTileAt(place.location.coordinates);
+  knownPlaces.clearSearchCache();
+  return toHouse(place.toObject ? place.toObject() : place);
+}
+
+/** Nömrə / küçə / yer dəyişir (sürüşdürmə də bununla). OSM evi "redaktə edilib" olur — importda üzərinə yazılmır. */
+async function updateHouse(id, body) {
+  if (!mongoose.isValidObjectId(id)) throw new AppError('PLACE_NOT_FOUND', 'Ev tapılmadı', 404);
+  const place = await KnownPlace.findById(id);
+  if (!place) throw new AppError('PLACE_NOT_FOUND', 'Ev tapılmadı', 404);
+  if (place.kind !== 'address' && place.kind !== 'poi') throw new AppError('PLACE_NOT_FOUND', 'Ev tapılmadı', 404);
+  const patch = cleanHouse(body || {}, { partial: true });
+  const [lng0, lat0] = place.location.coordinates;
+  const oldNumber = place.houseNumber || houseNumberFromName(place.name) || '';
+  const current = {
+    street: place.street || streetFromName(place.name, oldNumber),
+    houseNumber: oldNumber,
+    pt: { lat: lat0, lng: lng0 },
+  };
+  const next = { ...current, ...patch };
+  if (!next.street) throw new AppError('VALIDATION_ERROR', 'Küçə (və ya kənd) adını yazın', 400);
+  if (!next.houseNumber) throw new AppError('VALIDATION_ERROR', 'Ev nömrəsini yazın', 400);
+  if (patch.street || patch.houseNumber) {
+    const dup = await findDuplicate(next, place._id);
+    if (dup) throw new AppError('HOUSE_EXISTS', `${dup.name} artıq var`, 409, toHouse(dup));
+  }
+  knownPlaces.forgetHouseTileAt(place.location.coordinates);
+  // Yer 300 m-dən çox dəyişibsə alt sətir (kənd / şəhər) yenidən hesablanır
+  const moved = patch.pt && haversineMeters(current.pt.lat, current.pt.lng, next.pt.lat, next.pt.lng) > 300;
+  fill(place, next, moved || !place.address ? await settlementName(next.pt) : undefined);
+  if (body && body.active !== undefined) place.active = !!body.active;
+  if (place.source === 'osm') place.edited = true;
+  await place.save();
+  knownPlaces.forgetHouseTileAt(place.location.coordinates);
+  knownPlaces.clearSearchCache();
+  return toHouse(place.toObject());
+}
+
+module.exports = { housesInBox, streetsNear, createHouse, updateHouse, parseBox, MAX_BOX_DEG };

@@ -7,6 +7,14 @@
  *  PATCH  /admin/known-places/:id      eyni sahələr + active                                   redaktə
  *  DELETE /admin/known-places/:id      admin yeri silinir, OSM yeri deaktiv edilir
  *
+ *
+ *  "Ev nömrələri" bölməsi (evləri xəritədə tez əlavə etmək):
+ *  GET    /admin/known-places/houses?minLat=&minLng=&maxLat=&maxLng=   sahədəki evlər (maks ~13 km)
+ *  GET    /admin/known-places/streets?lat=&lng=&q=                     yaxındakı küçələr / kəndlər
+ *  POST   /admin/known-places/houses       { street, houseNumber, lat, lng }   yeni ev (409 HOUSE_EXISTS — təkrar)
+ *  PATCH  /admin/known-places/houses/:id   { street?, houseNumber?, lat?, lng?, active? }
+ *  Silmək: DELETE /admin/known-places/:id
+ *
  *  kind: city | village | district | street | address | poi (standart: poi)
  *  rank: 0-100 — böyük dəyər axtarışda yuxarı çıxır (məs. məşhur məkan üçün 10-20)
  */
@@ -15,6 +23,7 @@ const { authenticate, requireRoles } = require('../middleware/auth');
 const { ok, AppError } = require('../utils/errors');
 const { AuditLog } = require('../models');
 const knownPlaces = require('../services/knownPlace.service');
+const houses = require('../services/houseAdmin.service');
 
 router.use(authenticate, requireRoles('ADMIN'));
 
@@ -38,6 +47,35 @@ router.get('/reverse', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// ---------------------------------------------------------------- ev nömrələri
+router.get('/houses', async (req, res, next) => {
+  try {
+    ok(res, await houses.housesInBox(req.query || {}));
+  } catch (e) { next(e); }
+});
+
+router.get('/streets', async (req, res, next) => {
+  try {
+    ok(res, { streets: await houses.streetsNear(req.query || {}) });
+  } catch (e) { next(e); }
+});
+
+router.post('/houses', async (req, res, next) => {
+  try {
+    const house = await houses.createHouse(req.body || {});
+    audit(req, 'HOUSE_CREATE', house.id, { name: `${house.street} ${house.houseNumber}`, lat: house.lat, lng: house.lng });
+    ok(res, { house }, {}, 201);
+  } catch (e) { next(e); }
+});
+
+router.patch('/houses/:id', async (req, res, next) => {
+  try {
+    const house = await houses.updateHouse(req.params.id, req.body || {});
+    audit(req, 'HOUSE_UPDATE', house.id, req.body || {});
+    ok(res, { house });
+  } catch (e) { next(e); }
+});
+
 router.get('/', async (req, res, next) => {
   try {
     ok(res, await knownPlaces.adminList(req.query || {}));
@@ -47,6 +85,7 @@ router.get('/', async (req, res, next) => {
 router.post('/', async (req, res, next) => {
   try {
     const place = await knownPlaces.adminCreate(req.body || {});
+    knownPlaces.clearSearchCache(); // axtarışda dərhal görünsün
     audit(req, 'KNOWN_PLACE_CREATE', place._id, { name: place.name });
     ok(res, { place }, {}, 201);
   } catch (e) { next(e); }
@@ -55,6 +94,7 @@ router.post('/', async (req, res, next) => {
 router.patch('/:id', async (req, res, next) => {
   try {
     const place = await knownPlaces.adminUpdate(req.params.id, req.body || {});
+    knownPlaces.clearSearchCache(); // axtarışda dərhal görünsün
     audit(req, 'KNOWN_PLACE_UPDATE', place._id, req.body || {});
     ok(res, { place });
   } catch (e) { next(e); }
@@ -63,6 +103,7 @@ router.patch('/:id', async (req, res, next) => {
 router.delete('/:id', async (req, res, next) => {
   try {
     const result = await knownPlaces.adminRemove(req.params.id);
+    knownPlaces.clearSearchCache(); // axtarışda dərhal görünsün
     audit(req, 'KNOWN_PLACE_DELETE', req.params.id, result);
     ok(res, result);
   } catch (e) { next(e); }
