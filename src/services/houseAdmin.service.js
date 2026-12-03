@@ -112,16 +112,63 @@ async function streetLinesNear(pt, q) {
   return out;
 }
 
+const HOUSE_STREET_NEAR_M = 120; // yaxındakı evlərin küçə adları (admin-in yazdığı küçələr "öyrənilir")
+
 /**
- * Küçə seçimi: nöqtəyə yaxın küçələr. Əvvəl küçə xətləri (dəqiq); xətlər import olunmayıbsa
+ * Yaxındakı evlərin küçələri. OSM-də olmayan / adsız küçəni admin bir dəfə yazanda (məs. "Çökək oba küç."),
+ * həmin ərazidə növbəti kliklərdə o küçə avtomatik təklif olunur.
+ */
+async function streetsFromHouses(pt) {
+  const rows = await KnownPlace.aggregate([
+    {
+      $geoNear: {
+        near: { type: 'Point', coordinates: [pt.lng, pt.lat] },
+        distanceField: 'distanceM',
+        maxDistance: HOUSE_STREET_NEAR_M,
+        spherical: true,
+        query: { active: true, kind: { $in: ['address', 'poi'] }, street: { $type: 'string', $ne: '' } },
+      },
+    },
+    { $limit: 60 },
+    { $project: { street: 1, distanceM: 1 } },
+  ]);
+  const seen = new Set();
+  const out = [];
+  rows.forEach((r) => {
+    const key = normalizeText(r.street);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ name: r.street, address: '', kind: 'street', distanceM: Math.round(r.distanceM), fromHouses: true });
+  });
+  return out;
+}
+
+/** İki siyahını birləşdirir: eyni ad bir dəfə (ən yaxın məsafə ilə), məsafəyə görə sıralı. */
+function mergeStreets(...lists) {
+  const best = new Map();
+  lists.flat().forEach((s) => {
+    const key = normalizeText(s.name);
+    const cur = best.get(key);
+    if (!cur || s.distanceM < cur.distanceM) best.set(key, cur ? { ...s, address: s.address || cur.address } : s);
+  });
+  return [...best.values()].sort((a, b) => a.distanceM - b.distanceM);
+}
+
+/**
+ * Küçə seçimi: nöqtəyə yaxın küçələr. Küçə xətləri (OSM) + yaxındakı evlərin küçələri (admin-in yazdıqları);
+ * ən yaxını birinci. Heç biri yoxdursa
  * və ya yaxında yoxdursa — köhnə üsul (küçə nöqtələri + kəndlər: kənddə küçə adı olmaya bilər, "Car 12").
  * q verilibsə ada görə süzülür.
  */
 async function streetsNear({ lat, lng, q }) {
   const pt = knownPlaces.validPoint(lat, lng);
   if (!pt) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
-  const lines = await streetLinesNear(pt, q).catch(() => []);
-  if (lines.length) return lines.slice(0, 20);
+  const [lines, fromHouses] = await Promise.all([
+    streetLinesNear(pt, q).catch(() => []),
+    q ? Promise.resolve([]) : streetsFromHouses(pt).catch(() => []),
+  ]);
+  const merged = mergeStreets(lines, fromHouses);
+  if (merged.length) return merged.slice(0, 20);
   const query = { active: true, kind: { $in: ['street', 'village', 'district'] } };
   const tokens = queryTokens(q || '');
   if (tokens.length) query.$and = tokens.map((t) => ({ tokens: { $regex: `^${escapeRegex(t)}` } }));

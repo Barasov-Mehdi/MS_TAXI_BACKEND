@@ -15,8 +15,9 @@ jest.mock('../src/models', () => ({
     aggregate: jest.fn(async (pipeline) => {
       const g = pipeline[0].$geoNear;
       const kinds = (g.query && g.query.kind && g.query.kind.$in) || null;
+      const needStreet = g.query && g.query.street;
       return mockPlaces
-        .filter((p) => p.distanceM <= g.maxDistance && (!kinds || kinds.includes(p.kind)))
+        .filter((p) => p.distanceM <= g.maxDistance && (!kinds || kinds.includes(p.kind)) && (!needStreet || p.street))
         .sort((a, b) => a.distanceM - b.distanceM);
     }),
     find: jest.fn(() => ({ select: () => ({ limit: () => ({ lean: async () => [] }) }) })),
@@ -79,5 +80,26 @@ describe('"olduğum yer"', () => {
     mockPlaces = [{ name: 'Azadlıq küç.', kind: 'street', distanceM: 60 }];
     const r = await places.reverse(PT);
     expect(r.label).toBe('Azadlıq küç.');
+  });
+});
+
+describe('admin-in yazdığı küçələr öyrənilir', () => {
+  test('OSM-də olmayan küçə: yaxındakı evlərin küçəsi birinci', async () => {
+    mockLines = [{ name: 'Azadlıq küç.', distanceM: 60 }];
+    mockPlaces = [
+      { kind: 'address', street: 'Çökək oba küç.', distanceM: 14 },
+      { kind: 'address', street: 'Çökək oba küç.', distanceM: 25 },
+    ];
+    const list = await houses.streetsNear(PT);
+    expect(list.map((s) => s.name)).toEqual(['Çökək oba küç.', 'Azadlıq küç.']);
+    expect(list[0].distanceM).toBe(14);
+  });
+
+  test('eyni küçə həm xətt, həm evlərdən: bir dəfə, ən yaxın məsafə ilə', async () => {
+    mockLines = [{ name: 'Aydın Muradov küç.', address: 'Zaqatala', distanceM: 30 }];
+    mockPlaces = [{ kind: 'address', street: 'Aydın Muradov küç.', distanceM: 8 }];
+    const list = await houses.streetsNear(PT);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ name: 'Aydın Muradov küç.', distanceM: 8, address: 'Zaqatala' });
   });
 });
