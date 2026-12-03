@@ -31,4 +31,5 @@ module.exports = {
   SavedPlace: require('./SavedPlace'),
   ScheduledRide: require('./ScheduledRide'),
   KnownPlace: require('./KnownPlace'),
+  StreetLine: require('./StreetLine'),
 };

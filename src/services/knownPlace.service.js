@@ -3,7 +3,7 @@
  * Müştəri tətbiqi əvvəlcə buradan soruşur; kifayət qədər nəticə yoxdursa Mapbox-a gedir.
  */
 const mongoose = require('mongoose');
-const { KnownPlace } = require('../models');
+const { KnownPlace, StreetLine } = require('../models');
 const { AppError } = require('../utils/errors');
 const { haversineMeters: hav } = require('../utils/geo');
 
@@ -231,7 +231,8 @@ async function streetWithNumber(tokens, num, near) {
 
 const HOUSE_TILE_ZOOM = 15; // ~1.2 km kvadrat (Azərbaycan enliyində)
 const HOUSE_TILE_LIMIT = 2500;
-const HOUSE_CACHE_MS = 10 * 60 * 1000;
+// Qısa: bir neçə dyno olanda admin-in əlavə etdiyi ev digər serverlərdə də tez görünsün
+const HOUSE_CACHE_MS = 2 * 60 * 1000;
 const HOUSE_CACHE_MAX = 3000;
 const houseCache = new Map(); // "15/x/y" → { at, data }
 
@@ -338,7 +339,32 @@ const SETTLEMENT_MAX_M = { village: 3000, district: 2000, city: 25000 };
  * Qaytarılan koordinat həmişə nöqtənin özüdür (tapılan binanınkı yox).
  * @returns {Promise<{label:string,address:string,lat:number,lng:number,kind:string,distanceM:number}|null>}
  */
+// "Olduğum yer": ev / məkan yoxdursa bu məsafədə küçə XƏTTİ axtarılır (küçə nöqtəsindən dəqiqdir)
+const STREET_LINE_REVERSE_M = 40;
+
+async function nearestStreetLine(pt) {
+  if (!StreetLine) return null;
+  try {
+    const rows = await StreetLine.aggregate([
+      {
+        $geoNear: {
+          near: { type: 'Point', coordinates: [pt.lng, pt.lat] },
+          distanceField: 'distanceM',
+          maxDistance: STREET_LINE_REVERSE_M,
+          spherical: true,
+        },
+      },
+      { $limit: 1 },
+      { $project: { name: 1, address: 1, distanceM: 1 } },
+    ]);
+    return rows[0] ? { ...rows[0], kind: 'street' } : null;
+  } catch {
+    return null; // xətlər import olunmayıb — köhnə üsul işləyir
+  }
+}
+
 async function reverse(pt) {
+  const linePromise = nearestStreetLine(pt);
   const rows = await KnownPlace.aggregate([
     {
       $geoNear: {
@@ -360,7 +386,10 @@ async function reverse(pt) {
     kind: hit.kind,
     distanceM: Math.round(hit.distanceM),
   });
+  const line = await linePromise;
   for (const rule of REVERSE_RULES) {
+    // Ev və ya məkan yoxdursa: küçə xətti (varsa) küçə nöqtəsindən üstündür
+    if (rule.kind === 'street' && line) return asResult(line);
     const hit = rows.find((r) => r.kind === rule.kind && r.distanceM <= rule.maxM);
     if (hit) return asResult(hit);
   }

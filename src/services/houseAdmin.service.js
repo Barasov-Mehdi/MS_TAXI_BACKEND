@@ -6,7 +6,7 @@
  * kimi saxlanılır: müştəri axtarışında, "olduğum yer" ünvanında və tətbiq xəritələrində dərhal görünür.
  */
 const mongoose = require('mongoose');
-const { KnownPlace } = require('../models');
+const { KnownPlace, StreetLine } = require('../models');
 const { AppError } = require('../utils/errors');
 const { tokensOf, normalizeText, queryTokens, escapeRegex } = require('../utils/placeText');
 const { haversineMeters } = require('../utils/geo');
@@ -78,13 +78,50 @@ async function housesInBox(query) {
   return { houses, truncated: rows.length >= BOX_LIMIT };
 }
 
+const LINE_NEAR_M = 150; // evə klik: bu məsafədə küçə xətti axtarılır
+
 /**
- * Küçə seçimi: nöqtəyə yaxın küçələr (və kəndlər — kənddə küçə adı olmaya bilər, "Car 12" kimi).
+ * Nöqtəyə ən yaxın küçələr — küçə XƏTLƏRİNƏ görə (StreetLine). Ən yaxın birincidir.
+ * Evə klikləyəndə küçə adı buradan avtomatik götürülür.
+ */
+async function streetLinesNear(pt, q) {
+  const query = {};
+  const text = String(q || '').trim();
+  if (text) query.name = { $regex: escapeRegex(text), $options: 'i' };
+  const rows = await StreetLine.aggregate([
+    {
+      $geoNear: {
+        near: { type: 'Point', coordinates: [pt.lng, pt.lat] },
+        distanceField: 'distanceM',
+        maxDistance: text ? 15000 : LINE_NEAR_M,
+        spherical: true,
+        query,
+      },
+    },
+    { $limit: 80 },
+    { $project: { name: 1, address: 1, distanceM: 1 } },
+  ]);
+  const seen = new Set();
+  const out = [];
+  rows.forEach((r) => {
+    const key = normalizeText(r.name);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ name: r.name, address: r.address || '', kind: 'street', distanceM: Math.round(r.distanceM), line: true });
+  });
+  return out;
+}
+
+/**
+ * Küçə seçimi: nöqtəyə yaxın küçələr. Əvvəl küçə xətləri (dəqiq); xətlər import olunmayıbsa
+ * və ya yaxında yoxdursa — köhnə üsul (küçə nöqtələri + kəndlər: kənddə küçə adı olmaya bilər, "Car 12").
  * q verilibsə ada görə süzülür.
  */
 async function streetsNear({ lat, lng, q }) {
   const pt = knownPlaces.validPoint(lat, lng);
   if (!pt) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
+  const lines = await streetLinesNear(pt, q).catch(() => []);
+  if (lines.length) return lines.slice(0, 20);
   const query = { active: true, kind: { $in: ['street', 'village', 'district'] } };
   const tokens = queryTokens(q || '');
   if (tokens.length) query.$and = tokens.map((t) => ({ tokens: { $regex: `^${escapeRegex(t)}` } }));
@@ -222,4 +259,4 @@ async function updateHouse(id, body) {
   return toHouse(place.toObject());
 }
 
-module.exports = { housesInBox, streetsNear, createHouse, updateHouse, parseBox, MAX_BOX_DEG };
+module.exports = { housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, parseBox, MAX_BOX_DEG };
