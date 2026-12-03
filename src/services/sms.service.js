@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const config = require('../config');
 const { AppError } = require('../utils/errors');
+const smsGuard = require('./smsGuard.service');
+const requestContext = require('../utils/requestContext');
 
 /**
  * 1sms.az OTP API: POST /api/v1/sms/otp
@@ -18,7 +20,9 @@ async function sendOtpSms(phone, code, purpose = 'login') {
     console.log(`[sms:DEV] ${phone} -> ${code}`);
     return { dev: true };
   }
-  
+
+  // Gündəlik / dəqiqəlik xərc limitləri (bot hücumu SMS fakturasını şişirtməsin). Limit aşılıbsa 429 atır.
+  await smsGuard.check(phone, requestContext.get().ip || null);
 
   let res;
   try {

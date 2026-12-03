@@ -29,6 +29,23 @@ const routeChange = require('../services/routeChange.service');
 const feesService = require('../services/fees.service');
 const { getSettings } = require('../services/settings.service');
 const { isActive } = require('../utils/orderStatus');
+const rateLimit = require('express-rate-limit');
+const { makeStore } = require('../utils/rateLimitStore');
+
+// Qiymət sorğuları server marşrutunu (OSRM / Mapbox) çağırır: bir hesab dəqiqədə ən çox QUOTE_RATE_PER_MIN dəfə.
+// Tətbiq qiyməti 60 san-dən bir və ünvan dəyişəndə soruşur — normal istifadə 10-15/dəq-dən çox olmur.
+const quoteLimiter = rateLimit({
+  windowMs: 60_000,
+  max: Number(process.env.QUOTE_RATE_PER_MIN || 40),
+  keyGenerator: (req) => `qc:${req.user ? req.user._id : req.ip}`,
+  store: makeStore('quoteLimiter'),
+  passOnStoreError: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { trustProxy: true },
+  handler: (req, res, next) =>
+    next(new AppError('TOO_MANY_REQUESTS', 'Çox sorğu göndərildi, bir az sonra yenidən cəhd edin', 429)),
+});
 
 // Profil şəkli yaddaşda qəbul olunur (diskə yazılmır) → GridFS
 const avatarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: avatarService.MAX_BYTES, files: 1 } }).single('file');
@@ -261,7 +278,7 @@ function parseTrip(body) {
 }
 
 // Sifarişdən əvvəl qiymət: DB-dəki aktiv tarifdən (admin dəyişə bilər) hesablanır.
-router.post('/orders/quote', async (req, res, next) => {
+router.post('/orders/quote', quoteLimiter, async (req, res, next) => {
   try {
     const { pickup, stops } = parseTrip(req.body);
     const requested = Array.isArray(req.body.vehicleTypes) && req.body.vehicleTypes.length
@@ -598,7 +615,7 @@ const routeBody = Joi.object({
   expectedPriceMinor: Joi.number().integer().min(0).allow(null),
 });
 
-router.post('/orders/:id/route/quote', validated(routeBody), async (req, res, next) => {
+router.post('/orders/:id/route/quote', quoteLimiter, validated(routeBody), async (req, res, next) => {
   try {
     const order = await Order.findOne({ _id: req.params.id, customerId: req.customer._id });
     if (!order) throw new AppError('ORDER_NOT_FOUND', 'Order not found', 404);

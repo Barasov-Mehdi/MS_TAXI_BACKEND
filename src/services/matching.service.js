@@ -3,6 +3,7 @@ const { getSettings } = require('./settings.service');
 const { haversineMeters } = require('../utils/geo');
 const { OrderStatus } = require('../utils/orderStatus');
 const live = require('./liveLocation.service');
+const etaService = require('./eta.service');
 
 function calculateScore(d, settings) {
   const wDist = settings.matchingWeightDistance ?? 0.45;
@@ -81,6 +82,51 @@ async function distanceToCurrentDestination(driver) {
   return haversineMeters(dlat, dlng, olat, olng);
 }
 
+
+/** Yol vaxtı ilə yenidən sıralanan ən yaxın boş sürücü sayı (bir matris sorğusu). */
+const ETA_CANDIDATES = () => Math.min(Math.max(Number(process.env.ETA_CANDIDATES) || 6, 2), 20);
+/** Götürmə nöqtəsinə yol vaxtı bundan çox olan sürücü siyahının sonuna keçir (0 → söndürülüb). */
+const ETA_MAX_PICKUP_SECONDS = () => Number(process.env.ETA_MAX_PICKUP_SECONDS) || 0;
+
+/**
+ * Ən yaxın (kuş uçuşu) boş sürücüləri YOL VAXTINA görə yenidən sıralayır. Hər namizədə etaSeconds və
+ * roadDistanceMeters əlavə olunur. ETA hesablanmasa (provayder söndürülüb / cavab vermir) sıralama dəyişmir.
+ * Məşğul (növbəli) sürücülər həmişə boşlardan sonra qalır.
+ */
+async function rankByRoadEta(candidates, pickupLat, pickupLng) {
+  if (!etaService.enabled() || !candidates.length) return candidates;
+  const free = candidates.filter((c) => !c.hasActiveOrder);
+  const busy = candidates.filter((c) => c.hasActiveOrder);
+  const top = free.slice(0, ETA_CANDIDATES());
+  // Ödənişli provayderdə tək namizəd üçün sorğu atılmır (seçim onsuz da birdir)
+  if (!top.length || (top.length < 2 && etaService.provider() === 'mapbox')) return candidates;
+  const origins = top.map((c) => ({ lat: c.driver.location.coordinates[1], lng: c.driver.location.coordinates[0] }));
+  let etas = null;
+  try {
+    etas = await etaService.durationsToPickup(origins, { lat: pickupLat, lng: pickupLng });
+  } catch (_) {
+    etas = null;
+  }
+  if (!etas) return candidates;
+  top.forEach((c, i) => {
+    const r = etas[i];
+    if (r) {
+      c.etaSeconds = r.durationSec;
+      if (r.distanceM != null) c.roadDistanceMeters = r.distanceM;
+    }
+  });
+  const maxEta = ETA_MAX_PICKUP_SECONDS();
+  const rank = (c) => {
+    if (c.etaSeconds == null) return Number.MAX_SAFE_INTEGER; // ETA bilinmir: ETA-lı sürücülərdən sonra
+    if (maxEta && c.etaSeconds > maxEta) return 1e12 + c.etaSeconds; // çox uzaq: ETA bilinənlərin sonunda
+    return c.etaSeconds;
+  };
+  const sortedTop = top
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => rank(a.c) - rank(b.c) || a.i - b.i)
+    .map((x) => x.c);
+  return [...sortedTop, ...free.slice(top.length), ...busy];
+}
 
 // ---- Diaqnostika: sürücü niyə seçilmədi? (Heroku loglarında "[match]" ilə axtarın) ----
 let lastDiagAt = 0;
@@ -327,7 +373,8 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
     if (a.hasActiveOrder !== b.hasActiveOrder) return a.hasActiveOrder ? 1 : -1;
     return a.distanceMeters - b.distanceMeters;
   });
-  return candidates;
+  // Ən yaxın boş sürücülər yol vaxtına görə yenidən sıralanır (dağ/çay olan bölgələrdə kuş uçuşu aldadıcıdır)
+  return rankByRoadEta(candidates, pickupLat, pickupLng);
 }
 
 module.exports = {
@@ -339,4 +386,5 @@ module.exports = {
   calculateScore,
   driverCanTakeNewOrder,
   distanceToCurrentDestination,
+  rankByRoadEta,
 };

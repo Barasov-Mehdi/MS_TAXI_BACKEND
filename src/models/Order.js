@@ -151,6 +151,8 @@ const orderSchema = new mongoose.Schema(
 orderSchema.index({ pickup: '2dsphere' });
 orderSchema.index({ destination: '2dsphere' });
 orderSchema.index({ customerId: 1, createdAt: -1 });
+// "Aktiv sifariş varmı?" yoxlaması (hər yeni sifarişdə): əvvəl müştərinin BÜTÜN sifarişləri skan olunurdu
+orderSchema.index({ customerId: 1, status: 1 });
 orderSchema.index({ driverId: 1, status: 1 });
 orderSchema.index({ status: 1, dispatchDueAt: 1 });
 orderSchema.index({ status: 1, currentOfferDriverId: 1 });

@@ -9,6 +9,7 @@ const rateLimit = require('express-rate-limit');
 const otpService = require('../services/otp.service');
 const { makeStore } = require('../utils/rateLimitStore');
 const { normalizePhone } = require('../utils/validators');
+const { requireIntegrity } = require('../middleware/integrity');
 
 function validate(schema) {
   return (req, res, next) => {
@@ -48,6 +49,8 @@ router.post(
   '/otp/request',
   otpRequestLimiter,
   validate(Joi.object({ phone: phoneField })),
+  // Yalnız əsl tətbiqdən (Google Play) SMS istənə bilsin: PLAY_INTEGRITY_MODE ilə idarə olunur
+  requireIntegrity(),
   async (req, res, next) => {
     try {
       const result = await otpService.requestOtp(req.body.phone);
@@ -77,6 +80,7 @@ router.post(
   '/register/otp',
   otpRequestLimiter,
   validate(Joi.object({ phone: Joi.string().trim().required() })),
+  requireIntegrity(),
   async (req, res, next) => {
     try {
       ok(res, await authService.requestRegisterOtp(req.body.phone));
@@ -182,6 +186,7 @@ router.post(
   resetIpLimiter,
   resetPhoneLimiter,
   validate(Joi.object({ phone: Joi.string().trim().required() })),
+  requireIntegrity(),
   async (req, res, next) => {
     try {
       ok(res, await authService.requestPasswordReset(req.body.phone));

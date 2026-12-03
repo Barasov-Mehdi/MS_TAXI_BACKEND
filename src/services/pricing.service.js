@@ -121,7 +121,42 @@ function priceFromBands(distanceKm, rule) {
       fare = band.fareMinor;
     }
   }
+  // Son zolaqdan uzun səfər: hər əlavə km üçün perKmMinor (şəhərlərarası səfərlər sabit qiymətə getməsin).
+  // Əvvəl son zolaq (məs. 5–1000 km) bütün uzun səfərlərə eyni qiyməti verirdi: 40 km = 5 km.
+  const last = sorted[sorted.length - 1];
+  const perKm = Number(rule.perKmMinor) || 0;
+  if (perKm > 0 && Number.isFinite(last.toKm) && distanceKm > last.toKm) {
+    fare = last.fareMinor + Math.round((distanceKm - last.toKm) * perKm);
+  }
   return (rule.baseFareMinor || 0) + fare;
+}
+
+/**
+ * Təhlükəli tarif / promo konfiqurasiyası barədə xəbərdarlıqlar (server açılışında və scripts/check-pricing.js).
+ * Heç nəyi dəyişmir, yalnız siyahı qaytarır.
+ */
+async function auditPricingConfig() {
+  const warnings = [];
+  const rules = await PricingRule.find({ active: true }).lean();
+  for (const r of rules) {
+    const bands = [...(r.bands || [])].sort((a, b) => a.fromKm - b.fromKm);
+    const last = bands[bands.length - 1];
+    if (last && last.toKm - last.fromKm >= 20 && !(Number(r.perKmMinor) > 0)) {
+      warnings.push(`Tarif "${r.name}" (${r.vehicleType}): son zolaq ${last.fromKm}–${last.toKm} km sabit ${(last.fareMinor / 100).toFixed(2)} AZN, km haqqı (perKmMinor) yoxdur → ${last.fromKm} km-dən uzun bütün səfərlər eyni qiymətədir`);
+    }
+    if (!bands.length && !(Number(r.perKmMinor) > 0)) {
+      warnings.push(`Tarif "${r.name}" (${r.vehicleType}): zolaq da, km haqqı da yoxdur`);
+    }
+  }
+  try {
+    // eslint-disable-next-line global-require
+    const { PromoCode } = require('../models');
+    const free = await PromoCode.find({ active: true, $or: [{ freeTrip: true }, { discountType: 'FREE_TRIP' }] }).lean();
+    for (const p of free) {
+      warnings.push(`Promo "${p.code}" aktivdir: PULSUZ səfər verir (limit ${p.usageLimit == null ? 'yoxdur' : p.usageLimit}). Bilərəkdən deyilsə admin paneldən söndürün`);
+    }
+  } catch (_) { /* promo modeli yoxdur */ }
+  return warnings;
 }
 
 function applyBounds(amount, rule, demandMultiplier = 1) {
@@ -199,6 +234,7 @@ async function calculateTripPrice({
 }
 
 module.exports = {
+  auditPricingConfig,
   calculateTripPrice,
   roundPrice,
   getActiveRule,

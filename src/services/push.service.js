@@ -654,6 +654,8 @@ function sendOffer(driverId, payload) {
       priceMinor: str(payload.priceMinor),
       distanceMeters: str(payload.distanceMeters),
       distanceToPickupMeters: str(payload.distanceToPickupMeters),
+      // Götürmə nöqtəsinə yol vaxtı (san); boşdursa bilinmir
+      etaToPickupSec: str(payload.etaToPickupSec),
       pickupAddress: str(payload.pickupAddress || pickup.address),
       destinationAddress: str(payload.destinationAddress || dest.address),
       pickupLat: str(pickup.coordinates && pickup.coordinates[1]),

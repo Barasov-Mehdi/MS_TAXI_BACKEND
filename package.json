@@ -14,7 +14,8 @@
     "loadtest:seed": "node scripts/loadtest/seed.js",
     "import:osm": "node scripts/import-osm.js",
     "loadtest:prep": "node scripts/loadtest/prep.js",
-    "loadtest": "node scripts/loadtest/load.js"
+    "loadtest": "node scripts/loadtest/load.js",
+    "check:pricing": "node scripts/check-pricing.js"
   },
   "engines": {
     "node": "22.x"

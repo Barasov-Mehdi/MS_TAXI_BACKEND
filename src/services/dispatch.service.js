@@ -120,7 +120,7 @@ async function customerRatingOf(customerId) {
   }
 }
 
-function buildOfferPayload(order, { distanceToPickupMeters, queued, now, customerRating = null }) {
+function buildOfferPayload(order, { distanceToPickupMeters, etaToPickupSec = null, queued, now, customerRating = null }) {
   const stopsArr = order.stops || [];
   const lastStop = stopsArr[stopsArr.length - 1] || {};
   const remainingMs = order.offerExpiresAt ? order.offerExpiresAt.getTime() - now.getTime() : 0;
@@ -133,6 +133,8 @@ function buildOfferPayload(order, { distanceToPickupMeters, queued, now, custome
     stops: order.stops,
     distanceMeters: order.distanceMeters,
     distanceToPickupMeters,
+    // Götürmə nöqtəsinə yol üzrə vaxt (san), ETA provayderi aktivdirsə; yoxsa null
+    etaToPickupSec: etaToPickupSec == null ? null : Math.round(etaToPickupSec),
     priceMinor: order.pricingSnapshot && order.pricingSnapshot.finalPriceMinor,
     paymentMethod: order.paymentMethod,
     note: order.note || '',
@@ -291,7 +293,9 @@ async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expe
 
   if (next) {
     const offerPayload = buildOfferPayload(claimed, {
-      distanceToPickupMeters: Math.round(next.distanceMeters),
+      // Yol məsafəsi bilinirsə o göstərilir (sürücü kartında "1.2 km" yol üzrədir), yoxsa kuş uçuşu
+      distanceToPickupMeters: Math.round(next.roadDistanceMeters != null ? next.roadDistanceMeters : next.distanceMeters),
+      etaToPickupSec: next.etaSeconds != null ? next.etaSeconds : null,
       queued: next.hasActiveOrder,
       now,
       customerRating: await customerRatingOf(claimed.customerId),

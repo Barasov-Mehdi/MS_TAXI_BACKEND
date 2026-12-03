@@ -7,3 +7,4 @@ test
 *.rar
 *.zip
 firebase-service-account.json
+osrm-data

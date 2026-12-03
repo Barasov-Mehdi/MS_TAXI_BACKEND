@@ -28,6 +28,8 @@ app.use(helmet());
 app.use(cors({ origin: config.corsOrigin }));
 app.use(compression());
 app.use(express.json({ limit: '1mb' }));
+// Sorğu konteksti (IP, Play Integrity nəticəsi) servis qatında oxunsun: SMS limitləri IP üzrə də işləyir
+app.use(require('./utils/requestContext').middleware);
 // Production-da ən sıx, uğurlu sorğular loglanmır (mövqe, sağlamlıq yoxlaması): minlərlə sürücüdə log həcmi
 // (Heroku log limiti, xərc) və CPU yükü kəskin azalır. Xətalı (4xx/5xx) cavablar həmişə loglanır.
 const NOISY_PATHS = new Set(['/drivers/location', '/customers/location', '/health']);
@@ -114,6 +116,10 @@ async function start() {
   await seedDefaults();
   await require('./services/city.service').seedCities().catch((e) => console.error('[city] seed failed', e));
   await require('./services/pricing.service').migrateLegacyVehicleTypes().catch((e) => console.error('[pricing] migrate failed', e));
+  // Təhlükəli tarif / pulsuz promo xəbərdarlığı (yalnız log, heç nə dəyişmir)
+  require('./services/pricing.service').auditPricingConfig()
+    .then((w) => w.forEach((line) => console.warn(`[pricing] DİQQƏT: ${line}`)))
+    .catch(() => {});
   // Qazanc jurnalı köhnə sifarişlərdən bir dəfə doldurulur (xəta serverin qalxmasına mane olmasın)
   await require('./services/earnings.service').backfillOnce().catch((e) => console.error('[earnings] backfill failed', e));
   // Canlı konum (Redis) hazır olmadan sorğu qəbul etmirik: ilk konumlar da Redis-ə yazılsın

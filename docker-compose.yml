@@ -12,6 +12,9 @@ x-api-env: &api-env
   SMS_API_KEY: ${SMS_API_KEY:?SMS_API_KEY təyin edin}
   SMS_SENDER_NAME: ${SMS_SENDER_NAME:-1sms.az}
   MAPBOX_TOKEN: ${MAPBOX_TOKEN:-}
+  # Öz marşrut serveri (pulsuz): ETA ilə sürücü seçimi və qiymət məsafəsi. `docker compose --profile osrm up`
+  OSRM_URL: ${OSRM_URL:-}
+  ETA_PROVIDER: ${ETA_PROVIDER:-}
   CORS_ORIGIN: ${CORS_ORIGIN:-}
   FIREBASE_SERVICE_ACCOUNT_B64: ${FIREBASE_SERVICE_ACCOUNT_B64:-}
 
@@ -53,6 +56,16 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
+
+  # Marşrut serveri (OSRM). Əvvəlcə məlumatı hazırlayın: bash scripts/osrm/prepare.sh azerbaijan-latest.osm.pbf
+  # Sonra: OSRM_URL=http://osrm:5000 docker compose --profile osrm up -d
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    profiles: ["osrm"]
+    command: ["osrm-routed", "--algorithm", "mld", "--max-table-size", "100", "/data/azerbaijan.osrm"]
+    volumes: ["./osrm-data:/data"]
+    ports: ["5000:5000"]
     restart: unless-stopped
 
 volumes:

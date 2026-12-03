@@ -18,8 +18,9 @@ async function run() {
     { fromKm: 2, toKm: 3, fareMinor: 200 },
     { fromKm: 3, toKm: 4, fareMinor: 240 },
     { fromKm: 4, toKm: 5, fareMinor: 280 },
-    { fromKm: 5, toKm: 1000, fareMinor: 320 },
   ];
+  // 5 km-dən sonra hər km üçün (şəhərlərarası səfərlər). Admin paneldən dəyişin.
+  const basePerKmMinor = 50;
   const scale = (k) => baseBands.map((b) => ({ ...b, fareMinor: Math.round(b.fareMinor * k) }));
   const plans = [
     { vehicleType: 'basic', name: 'default-basic', k: 1, minFareMinor: 120, stopFeeMinor: 50 },
@@ -41,6 +42,7 @@ async function run() {
         version: 1,
         baseFareMinor: 0,
         bands: scale(p.k),
+        perKmMinor: Math.round(basePerKmMinor * p.k),
         minFareMinor: p.minFareMinor,
         stopFeeMinor: p.stopFeeMinor,
         surgeMultiplier: 1,
@@ -57,7 +59,8 @@ async function run() {
       freeTripMinimumAmount: 300,
       usageLimit: 1000,
       perUserLimit: 1,
-      active: true,
+      // Nümunə promo SÖNÜLÜ yaradılır: kampaniya qərarı ilə admin paneldən aktiv edin (əks halda hər kəs pulsuz səfər alır)
+      active: false,
     });
   }
 
