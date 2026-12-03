@@ -9,6 +9,7 @@ const { haversineMeters: hav } = require('../utils/geo');
 
 const haversineMeters = (a, b) => hav(a.lat, a.lng, b.lat, b.lng);
 const { normalizeText, tokensOf, queryTokens, escapeRegex } = require('../utils/placeText');
+const { houseNumberFromName } = require('../utils/osmPlaces');
 
 const LOCAL_RADIUS_M = 40000; // "öz bölgəsi"
 const EARTH_RADIUS_M = 6378100;
@@ -60,11 +61,12 @@ function proximityScore(distanceM) {
 
 const KIND_BOOST = { address: 5, poi: 4, street: 3, city: 2, village: 1, district: 1 };
 
-function toClient(p, distanceM, score) {
+function toClient(p, distanceM, score, extra = {}) {
   const [lng, lat] = p.location.coordinates;
   return {
-    id: `kp:${p._id}`,
-    title: p.name,
+    ...extra,
+    id: extra.id || `kp:${p._id}`,
+    title: extra.title || p.name,
     subtitle: p.address || '',
     lat,
     lng,
@@ -81,7 +83,7 @@ function toClient(p, distanceM, score) {
  * @param {{lat:number,lng:number}|null} near
  * @returns {Promise<Array>} ən uyğun nəticələr (score azalan)
  */
-async function search(query, near, { limit = 10 } = {}) {
+async function search(query, near, { limit = 10, kinds = null } = {}) {
   const tokens = queryTokens(query);
   const normQuery = tokens.join(' ');
   if (!tokens.length || normQuery.length < 2) return [];
@@ -90,6 +92,7 @@ async function search(query, near, { limit = 10 } = {}) {
     active: true,
     $and: tokens.map((t) => ({ tokens: { $regex: `^${escapeRegex(t)}` } })),
   };
+  if (Array.isArray(kinds) && kinds.length) filter.kind = { $in: kinds.filter((k) => KINDS.includes(k)) };
   const fields = 'name address kind category location rank';
   const jobs = [KnownPlace.find(filter).select(fields).sort({ rank: -1 }).limit(CANDIDATES).lean()];
   if (near) {
@@ -130,7 +133,184 @@ async function search(query, near, { limit = 10 } = {}) {
     );
     if (!dup) out.push({ ...s, lat, lng });
   }
-  return out.map((s) => toClient(s.p, s.distanceM, s.score));
+  const results = out.map((s) => toClient(s.p, s.distanceM, s.score));
+
+  // "Nizami 12" yazılıb, amma bazada 12 nömrəli ev yoxdur (kəndlərdə / kiçik şəhərlərdə OSM-də ev nömrəsi azdır):
+  // küçənin özü "Nizami küçəsi 12" adı ilə təklif olunur. Koordinat küçənindir (təxmini), ev nömrəsi isə
+  // sifarişin ünvan mətnində qalır — sürücü hansı evə gələcəyini görür.
+  const num = houseNumberToken(tokens);
+  const wantsAddress = !Array.isArray(kinds) || !kinds.length || kinds.includes('address');
+  if (num && wantsAddress && results.length < limit && !results.some((r) => r.type === 'address' && hasNumber(r.title, num))) {
+    const approx = await streetWithNumber(tokens, num, near);
+    approx
+      .filter((a) => !results.some((r) => normalizeText(r.title) === normalizeText(a.title)))
+      .slice(0, limit - results.length)
+      .forEach((a) => results.push(a));
+  }
+  return results;
+}
+
+// ------------------------------------------------------------------ keşli axtarış
+
+// Eyni sorğu (məs. "aptek") eyni ərazidən dəfələrlə gəlir: 5 dəqiqə yaddaşda saxlanılır.
+// Ərazi ~1 km dəqiqliklə yuvarlaqlaşdırılır; məsafə hər sorğuda dəqiq nöqtəyə görə yenidən hesablanır.
+const SEARCH_CACHE_MS = 5 * 60 * 1000;
+const SEARCH_CACHE_MAX = 5000;
+const searchCache = new Map();
+
+async function searchCached(query, near, { limit = 10, kinds = null } = {}) {
+  const tokens = queryTokens(query);
+  if (!tokens.length) return [];
+  const area = near ? `${near.lat.toFixed(2)},${near.lng.toFixed(2)}` : '-';
+  const key = `${tokens.join(' ')}|${area}|${limit}|${(kinds || []).join(',')}`;
+  const hit = searchCache.get(key);
+  let list;
+  if (hit && Date.now() - hit.at < SEARCH_CACHE_MS) {
+    list = hit.list;
+  } else {
+    const rounded = near ? { lat: Number(near.lat.toFixed(2)), lng: Number(near.lng.toFixed(2)) } : null;
+    list = await search(query, rounded, { limit, kinds });
+    if (searchCache.size >= SEARCH_CACHE_MAX) searchCache.delete(searchCache.keys().next().value);
+    searchCache.set(key, { at: Date.now(), list });
+  }
+  if (!near) return list.map((r) => ({ ...r }));
+  return list.map((r) => ({ ...r, distanceM: Math.round(haversineMeters(near, { lat: r.lat, lng: r.lng })) }));
+}
+
+// Ev nömrəsi kimi görünən söz: "12", "12a", "5б". Tək rəqəmli sorğu ("12") küçəsiz mənasızdır.
+function houseNumberToken(tokens) {
+  if (tokens.length < 2) return null;
+  const t = tokens[tokens.length - 1];
+  return /^\d{1,4}[a-zа-я]?$/.test(t) ? t : null;
+}
+
+const hasNumber = (title, num) => normalizeText(title).split(' ').includes(num);
+
+// Təxmini nəticənin balı: Mapbox / dəqiq ev nəticələrindən aşağı qalır (müştəri tətbiqi OWN_GOOD_SCORE = 55)
+const APPROX_MAX_SCORE = 50;
+
+async function streetWithNumber(tokens, num, near) {
+  const rest = tokens.filter((t) => t !== num);
+  if (!rest.length) return [];
+  const filter = {
+    active: true,
+    kind: 'street',
+    $and: rest.map((t) => ({ tokens: { $regex: `^${escapeRegex(t)}` } })),
+  };
+  if (near) {
+    filter.location = { $geoWithin: { $centerSphere: [[near.lng, near.lat], LOCAL_RADIUS_M / EARTH_RADIUS_M] } };
+  }
+  const rows = await KnownPlace.find(filter).select('name address kind category location rank').limit(50).lean();
+  const normRest = rest.join(' ');
+  return rows
+    .filter((p) => p.location && Array.isArray(p.location.coordinates))
+    .map((p) => {
+      const [lng, lat] = p.location.coordinates;
+      const distanceM = near ? haversineMeters(near, { lat, lng }) : null;
+      return { p, distanceM, score: textScore(p, normRest, rest) + proximityScore(distanceM) };
+    })
+    .sort((a, b) => b.score - a.score || (a.distanceM ?? 0) - (b.distanceM ?? 0))
+    .slice(0, 3)
+    .map(({ p, distanceM, score }) =>
+      toClient(p, distanceM, Math.min(APPROX_MAX_SCORE, score), {
+        id: `kp:${p._id}:${num}`,
+        title: `${p.name} ${num.toUpperCase()}`,
+        type: 'address',
+        houseNumber: num.toUpperCase(),
+        approximate: true,
+      })
+    );
+}
+
+// ------------------------------------------------------------------ xəritə: ev nömrələri
+
+const HOUSE_TILE_ZOOM = 15; // ~1.2 km kvadrat (Azərbaycan enliyində)
+const HOUSE_TILE_LIMIT = 2500;
+const HOUSE_CACHE_MS = 10 * 60 * 1000;
+const HOUSE_CACHE_MAX = 3000;
+const houseCache = new Map(); // "15/x/y" → { at, data }
+
+function tileBounds(z, x, y) {
+  const n = 2 ** z;
+  const lng = (i) => (i / n) * 360 - 180;
+  const lat = (j) => (Math.atan(Math.sinh(Math.PI * (1 - (2 * j) / n))) * 180) / Math.PI;
+  return { minLng: lng(x), maxLng: lng(x + 1), maxLat: lat(y), minLat: lat(y + 1) };
+}
+
+/** Kafel nömrələri düzgündürmü: yalnız z = 15 və Azərbaycan ətrafı. */
+function validTile(z, x, y) {
+  const Z = Number(z);
+  const X = Number(x);
+  const Y = Number(y);
+  if (Z !== HOUSE_TILE_ZOOM || !Number.isInteger(X) || !Number.isInteger(Y)) return null;
+  const n = 2 ** Z;
+  if (X < 0 || Y < 0 || X >= n || Y >= n) return null;
+  const b = tileBounds(Z, X, Y);
+  // Azərbaycan (Naxçıvan daxil) qutusundan kənar kafellər üçün bazaya getmirik
+  if (b.maxLng < 44.5 || b.minLng > 51 || b.maxLat < 38.2 || b.minLat > 42.1) return { z: Z, x: X, y: Y, empty: true };
+  return { z: Z, x: X, y: Y, bounds: b };
+}
+
+/**
+ * Kafeldəki evlərin nömrələri (GeoJSON). Tətbiq xəritəsində evin üstündə yazılır.
+ * properties: n = ev nömrəsi, s = küçə (toxunanda göstərmək üçün).
+ */
+async function houseNumbersInTile(tile) {
+  const key = `${tile.z}/${tile.x}/${tile.y}`;
+  const hit = houseCache.get(key);
+  if (hit && Date.now() - hit.at < HOUSE_CACHE_MS) return hit.data;
+
+  let features = [];
+  if (!tile.empty) {
+    const b = tile.bounds;
+    const rows = await KnownPlace.find({
+      active: true,
+      $or: [{ houseNumber: { $type: 'string' } }, { kind: 'address' }],
+      location: {
+        $geoWithin: {
+          $geometry: {
+            type: 'Polygon',
+            coordinates: [[[b.minLng, b.minLat], [b.maxLng, b.minLat], [b.maxLng, b.maxLat], [b.minLng, b.maxLat], [b.minLng, b.minLat]]],
+          },
+        },
+      },
+    })
+      .select('name houseNumber street location')
+      .limit(HOUSE_TILE_LIMIT)
+      .lean();
+    const seen = new Set();
+    features = rows
+      .map((p) => {
+        const n = (p.houseNumber || houseNumberFromName(p.name) || '').trim();
+        const c = p.location && p.location.coordinates;
+        if (!n || !Array.isArray(c)) return null;
+        // Eyni ev OSM-də həm nöqtə, həm bina kimi ola bilər: ~5 m dəqiqliklə bir dəfə yazılır
+        const k = `${n}|${c[0].toFixed(4)}|${c[1].toFixed(4)}`;
+        if (seen.has(k)) return null;
+        seen.add(k);
+        return {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: c },
+          properties: { n, s: p.street || '' },
+        };
+      })
+      .filter(Boolean);
+  }
+  const data = { type: 'FeatureCollection', features };
+  if (houseCache.size >= HOUSE_CACHE_MAX) houseCache.delete(houseCache.keys().next().value);
+  houseCache.set(key, { at: Date.now(), data });
+  return data;
+}
+
+/** Admin ev əlavə edəndə / dəyişəndə həmin kafelin keşi silinir (dərhal görünsün). */
+function forgetHouseTileAt(coordinates) {
+  if (!Array.isArray(coordinates)) return;
+  const [lng, lat] = coordinates;
+  const n = 2 ** HOUSE_TILE_ZOOM;
+  const x = Math.floor(((lng + 180) / 360) * n);
+  const rad = (lat * Math.PI) / 180;
+  const y = Math.floor(((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n);
+  houseCache.delete(`${HOUSE_TILE_ZOOM}/${x}/${y}`);
 }
 
 // ------------------------------------------------------------------ reverse
@@ -145,7 +325,8 @@ const REVERSE_RULES = [
 ];
 const REVERSE_MAX_M = 120;
 // Küçə tapılmayanda: kənd / məhəllə / şəhər mərkəzinə qədər maksimum məsafə
-const SETTLEMENT_MAX_M = { village: 3000, district: 2000, city: 10000 };
+// Şəhər üçün geniş radius: yol kənarında / çöldə olsa da ən azı "Zaqatala yaxınlığı" çıxsın, Mapbox-a getməsin
+const SETTLEMENT_MAX_M = { village: 3000, district: 2000, city: 25000 };
 
 /**
  * GPS nöqtəsinin ünvanı öz bazadan. Yaxında uyğun yer yoxdursa null (tətbiq Mapbox-a müraciət edir).
@@ -221,6 +402,8 @@ function cleanInput(body, { partial = false } = {}) {
     out.rank = Math.max(0, Math.min(100, Math.round(rank)));
   }
   if (body.active !== undefined) out.active = !!body.active;
+  if (body.houseNumber !== undefined) out.houseNumber = String(body.houseNumber || '').trim().slice(0, 20);
+  if (body.street !== undefined) out.street = String(body.street || '').trim().slice(0, 200);
   if (body.lat !== undefined || body.lng !== undefined || !partial) {
     const pt = validPoint(body.lat, body.lng);
     if (!pt) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
@@ -243,11 +426,24 @@ async function adminList({ q = '', source, page = 1, limit = 50 } = {}) {
   return { items, total, page: pg, limit: lim };
 }
 
+/** Ünvan növlü yerdə nömrə yazılmayıbsa addan götürülür: "Nizami küçəsi 12" → "12". */
+function fillHouseNumber(doc) {
+  if (!doc.houseNumber && doc.kind === 'address') {
+    const n = houseNumberFromName(doc.name);
+    if (n) doc.houseNumber = n;
+  }
+  if (doc.houseNumber === '') doc.houseNumber = undefined;
+  if (doc.street === '') doc.street = undefined;
+}
+
 async function adminCreate(body) {
   const data = cleanInput(body || {});
-  data.tokens = tokensOf(data.name, data.address);
+  fillHouseNumber(data);
+  data.tokens = tokensOf(data.name, data.address, data.street);
   data.source = 'admin';
-  return KnownPlace.create(data);
+  const place = await KnownPlace.create(data);
+  forgetHouseTileAt(place.location && place.location.coordinates);
+  return place;
 }
 
 async function adminUpdate(id, body) {
@@ -255,12 +451,15 @@ async function adminUpdate(id, body) {
   const place = await KnownPlace.findById(id);
   if (!place) throw new AppError('PLACE_NOT_FOUND', 'Yer tapılmadı', 404);
   const data = cleanInput(body || {}, { partial: true });
+  forgetHouseTileAt(place.location && place.location.coordinates); // köhnə yer
   Object.assign(place, data);
+  fillHouseNumber(place);
   if (place.source === 'osm') place.edited = true;
   // OSM yerində alternativ adlar tokenlərdə qalsın: yalnız yeni sözlər əlavə olunur
   const fresh = tokensOf(place.name, place.address);
   place.tokens = place.source === 'osm' ? [...new Set([...(place.tokens || []), ...fresh])] : fresh;
   await place.save();
+  forgetHouseTileAt(place.location && place.location.coordinates); // yeni yer
   return place;
 }
 
@@ -269,6 +468,7 @@ async function adminRemove(id) {
   if (!mongoose.isValidObjectId(id)) throw new AppError('PLACE_NOT_FOUND', 'Yer tapılmadı', 404);
   const place = await KnownPlace.findById(id);
   if (!place) throw new AppError('PLACE_NOT_FOUND', 'Yer tapılmadı', 404);
+  forgetHouseTileAt(place.location && place.location.coordinates);
   if (place.source === 'osm') {
     place.active = false;
     await place.save();
@@ -278,4 +478,18 @@ async function adminRemove(id) {
   return { id, deleted: true };
 }
 
-module.exports = { search, reverse, adminList, adminCreate, adminUpdate, adminRemove, validPoint, textScore };
+module.exports = {
+  search,
+  reverse,
+  adminList,
+  adminCreate,
+  adminUpdate,
+  adminRemove,
+  searchCached,
+  validPoint,
+  textScore,
+  validTile,
+  tileBounds,
+  houseNumbersInTile,
+  HOUSE_TILE_ZOOM,
+};

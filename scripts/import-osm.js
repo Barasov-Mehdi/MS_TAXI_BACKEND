@@ -129,16 +129,18 @@ async function write(input) {
   const BATCH = 1000;
   let done = 0;
   for (let i = 0; i < places.length; i += BATCH) {
-    const ops = places.slice(i, i + BATCH).map((p) => ({
-      updateOne: {
-        filter: { osmId: p.osmId },
-        update: {
-          $set: { ...p, source: 'osm', importedAt: runAt },
-          $setOnInsert: { active: true },
-        },
-        upsert: true,
-      },
-    }));
+    const ops = places.slice(i, i + BATCH).map((p) => {
+      // Ev nömrəsi / küçə yoxdursa sahə silinir (OSM-də nömrə silinibsə xəritədə də qalmasın)
+      const set = {};
+      const unset = {};
+      Object.keys(p).forEach((k) => {
+        if (p[k] === undefined) unset[k] = '';
+        else set[k] = p[k];
+      });
+      const update = { $set: { ...set, source: 'osm', importedAt: runAt }, $setOnInsert: { active: true } };
+      if (Object.keys(unset).length) update.$unset = unset;
+      return { updateOne: { filter: { osmId: p.osmId }, update, upsert: true } };
+    });
     // eslint-disable-next-line no-await-in-loop
     await KnownPlace.bulkWrite(ops, { ordered: false });
     done += ops.length;
@@ -155,6 +157,7 @@ async function write(input) {
   const places = (await collect()).filter((p) => !(noAddresses && p.kind === 'address'));
   const byKind = places.reduce((m, p) => ({ ...m, [p.kind]: (m[p.kind] || 0) + 1 }), {});
   console.log(`[osm] cəmi ${places.length} yer:`, byKind);
+  console.log(`[osm] ev nömrəsi olan (xəritədə görünəcək): ${places.filter((p) => p.houseNumber).length}`);
   if (dryRun) {
     console.log('[osm] nümunə:', JSON.stringify(places.slice(0, 5), null, 1));
     console.log('[osm] --dry-run: bazaya yazılmadı');

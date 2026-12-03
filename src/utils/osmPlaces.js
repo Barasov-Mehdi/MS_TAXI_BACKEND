@@ -113,7 +113,8 @@ function classify(tags, { isWay = false } = {}) {
     return { kind: 'street', category: tags.highway, rank: major ? 3 : 1 };
   }
 
-  if (tags['addr:housenumber'] && tags['addr:street']) {
+  // Ev ünvanı: şəhərdə addr:street, kənddə çox vaxt addr:place ("Car kəndi 12")
+  if (tags['addr:housenumber'] && (tags['addr:street'] || tags['addr:place'])) {
     return { kind: 'address', category: '', rank: 0 };
   }
 
@@ -127,10 +128,30 @@ function classify(tags, { isWay = false } = {}) {
   return null;
 }
 
+/** Evin küçəsi; küçə yoxdursa kənd / qəsəbə (addr:place). */
+function streetOf(tags) {
+  return String(tags['addr:street'] || tags['addr:place'] || '').trim();
+}
+
+/** Ev nömrəsi: "12", "12A", "12/3". Çox uzun / qəribə dəyərlər atılır. */
+function houseNumberOf(tags) {
+  const v = String((tags && tags['addr:housenumber']) || '').trim();
+  return v && v.length <= 20 ? v : '';
+}
+
+/**
+ * Köhnə importda houseNumber sahəsi yoxdur: adın sonundakı nömrə götürülür.
+ * "Nizami küçəsi 12" → "12", "Aptek, Nizami küçəsi 12A" → "12A", "Nizami küçəsi" → "".
+ */
+function houseNumberFromName(name) {
+  const m = String(name || '').trim().match(/\s(\d{1,5}[A-Za-zА-Яа-яƏəÇçŞşÖöÜüĞğİı]?(?:[/-]\d{1,4}[A-Za-zА-Яа-я]?)?)$/);
+  return m ? m[1] : '';
+}
+
 /** Sifarişin göstəriləcək adı: ünvan nöqtəsi üçün "Nizami küçəsi 12". */
 function displayName(tags, kind) {
   if (kind === 'address') {
-    const base = `${tags['addr:street']} ${tags['addr:housenumber']}`.trim();
+    const base = `${streetOf(tags)} ${tags['addr:housenumber']}`.trim();
     const name = pickName(tags);
     return name ? `${name}, ${base}` : base;
   }
@@ -199,8 +220,8 @@ function nearestSettlements(grid, lat, lng) {
 function buildAddress(feature, near) {
   const parts = [];
   const t = feature.tags || {};
-  if (feature.kind === 'poi' && t['addr:street']) {
-    parts.push(t['addr:housenumber'] ? `${t['addr:street']} ${t['addr:housenumber']}` : t['addr:street']);
+  if (feature.kind === 'poi' && streetOf(t)) {
+    parts.push(t['addr:housenumber'] ? `${streetOf(t)} ${t['addr:housenumber']}` : streetOf(t));
   }
   // Şəhərin özünə ünvan yazılmır; kənd / məhəllə üçün yalnız aid olduğu şəhər (yanındakı başqa kənd yox)
   if (feature.kind === 'city') return '';
@@ -218,6 +239,8 @@ function buildAddress(feature, near) {
 function toKnownPlace(feature, address) {
   const t = feature.tags || {};
   const catWords = feature.kind === 'poi' ? CATEGORY_WORDS[feature.category] || '' : '';
+  const houseNumber = houseNumberOf(t);
+  const street = streetOf(t);
   return {
     osmId: feature.osmId,
     name: feature.name.slice(0, 200),
@@ -225,8 +248,11 @@ function toKnownPlace(feature, address) {
     kind: feature.kind,
     category: (feature.category || '').slice(0, 60),
     location: { type: 'Point', coordinates: [round6(feature.lng), round6(feature.lat)] },
-    tokens: tokensOf(...altNames(t), feature.name, address, catWords, t['addr:street']).slice(0, 60),
+    tokens: tokensOf(...altNames(t), feature.name, address, catWords, street).slice(0, 60),
     rank: feature.rank,
+    // Xəritədə evin üstündə yazılan nömrə (yoxdursa sahə yazılmır)
+    houseNumber: houseNumber || undefined,
+    street: houseNumber && street ? street.slice(0, 200) : undefined,
   };
 }
 
@@ -248,5 +274,8 @@ module.exports = {
   buildAddress,
   toKnownPlace,
   streetKey,
+  streetOf,
+  houseNumberOf,
+  houseNumberFromName,
   CATEGORY_WORDS,
 };

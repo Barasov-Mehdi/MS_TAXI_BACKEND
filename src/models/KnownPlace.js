@@ -23,6 +23,10 @@ const knownPlaceSchema = new mongoose.Schema(
       type: { type: String, enum: ['Point'], default: 'Point' },
       coordinates: { type: [Number], required: true }, // [lng, lat]
     },
+    // Ev nömrəsi ("12", "12A", "12/3") və küçə adı — xəritədə evin üstündə nömrə yazılır.
+    // Yalnız nömrəsi bilinən yerlərdə olur (kind = address, bəzən poi).
+    houseNumber: { type: String, default: undefined, maxlength: 20 },
+    street: { type: String, default: undefined, maxlength: 200 },
     // Axtarış üçün sadələşdirilmiş sözlər (ad + alternativ adlar + ünvan)
     tokens: { type: [String], default: [] },
     source: { type: String, enum: ['osm', 'admin'], required: true },
