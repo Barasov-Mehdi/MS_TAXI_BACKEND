@@ -11,6 +11,8 @@ const customerSchema = new mongoose.Schema(
     defaultPaymentMethod: { type: String, enum: ['CASH', 'CARD', 'WALLET'], default: 'CASH' },
     // Müştəri tətbiqinin interfeys dili: push bildirişləri bu dildə göndərilir
     language: { type: String, enum: ['az', 'ru', 'en', 'tr'], default: 'az' },
+    // Müştərinin öz seçimi: hər səfərdə PIN (sürücü PIN-i daxil etmədən səfəri başlada bilməz). Tətbiqdə Ayarlar → Səfər PIN-i
+    tripPinEnabled: { type: Boolean, default: false },
     // FCM cihaz tokeni: tətbiq bağlı olanda sifariş bildirişləri (select:false - API cavablarına düşmür)
     fcmToken: { type: String, default: null, select: false },
     fcmTokenUpdatedAt: { type: Date, default: null },

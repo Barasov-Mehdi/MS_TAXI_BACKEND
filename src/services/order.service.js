@@ -281,7 +281,9 @@ async function createOrderUnlocked({
         startPin: newTripPin(),
         // Uşaq rejimi: PIN məcburi, sürücü "Uşaq sərnişin" görür. Admin PIN-i hamı üçün də məcburi edə bilər.
         childMode: Boolean(childMode),
-        requirePin: Boolean(childMode) || Boolean(requirePinAsked) || Boolean((await getSettings()).tripPinEnabled),
+        // PIN: uşaq rejimi / bu sifariş üçün istənib / müştərinin ayarı (Ayarlar → Səfər PIN-i) / admin hamı üçün
+        requirePin:
+          Boolean(childMode) || Boolean(requirePinAsked) || Boolean(customer.tripPinEnabled) || Boolean((await getSettings()).tripPinEnabled),
         promoCode: promoCode ? String(promoCode).toUpperCase() : null,
         pricingSnapshot: priced,
         collectedFees: pendingFees.map((f) => ({ orderId: f.orderId, driverId: f.driverId, amountMinor: f.amountMinor })),

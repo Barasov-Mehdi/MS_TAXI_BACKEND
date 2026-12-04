@@ -7,12 +7,14 @@
  *  Şəkil olmayan fayl → 400 INVALID_FILE
  */
 let mockUserDoc;
+// Hər testdən əvvəl yenilənir (beforeEach); PATCH /me müştəri sahələrini (dil, səfər PIN-i) saxlayır
+let mockCustomerDoc = { _id: 'c1', userId: 'u1', deletedAt: null, save: async () => {} };
 const mockBucket = { uploads: [], deleted: [] };
 
 jest.mock('../src/middleware/auth', () => ({
   authenticate: (req, res, next) => {
     req.user = mockUserDoc;
-    req.customer = { _id: 'c1', userId: 'u1', deletedAt: null };
+    req.customer = mockCustomerDoc;
     next();
   },
   requireRoles: () => (req, res, next) => next(),
@@ -135,4 +137,20 @@ test('yanlış avatar açarı rədd edilir', async () => {
   const res = await request(app).patch('/customers/me').send({ avatarKey: '../x' });
   expect(res.status).toBe(400);
   expect(mockUserDoc.save).not.toHaveBeenCalled();
+});
+
+
+test('səfər PIN-i: açılır, saxlanılır və cavabda qayıdır; yanlış dəyər rədd edilir', async () => {
+  const save = jest.fn(async () => {});
+  mockCustomerDoc = { _id: 'c1', userId: 'u1', deletedAt: null, tripPinEnabled: false, save };
+  let res = await request(app).patch('/customers/me').send({ tripPinEnabled: true });
+  expect(res.status).toBe(200);
+  expect(res.body.data.customer.tripPinEnabled).toBe(true);
+  expect(save).toHaveBeenCalledTimes(1);
+
+  res = await request(app).patch('/customers/me').send({ tripPinEnabled: false });
+  expect(res.body.data.customer.tripPinEnabled).toBe(false);
+
+  res = await request(app).patch('/customers/me').send({ tripPinEnabled: 'yes' });
+  expect(res.status).toBe(400);
 });

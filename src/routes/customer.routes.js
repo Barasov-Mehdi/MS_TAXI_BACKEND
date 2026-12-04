@@ -191,14 +191,22 @@ router.post('/support/read', async (req, res, next) => {
 // Ad, soyad, istifadəçi adı və email sonradan əlavə oluna bilər. İstifadəçi adı boş qala bilməz.
 router.patch('/me', async (req, res, next) => {
   try {
-    const { firstName, lastName, username, email, language, avatarKey } = req.body;
+    const { firstName, lastName, username, email, language, avatarKey, tripPinEnabled } = req.body;
     const user = req.user;
 
+    let customerChanged = false;
     // Tətbiqin dili (push bildirişləri üçün). Yanlış dəyər səssizcə nəzərə alınmır.
     if (language !== undefined && CUSTOMER_LANGUAGES.includes(String(language))) {
       req.customer.language = String(language);
-      await req.customer.save();
+      customerChanged = true;
     }
+    // Səfər PIN-i (müştərinin öz seçimi): açıqdırsa hər yeni sifarişdə PIN tələb olunur
+    if (tripPinEnabled !== undefined) {
+      if (typeof tripPinEnabled !== 'boolean') throw new AppError('VALIDATION_ERROR', 'tripPinEnabled true/false olmalıdır', 400);
+      req.customer.tripPinEnabled = tripPinEnabled;
+      customerChanged = true;
+    }
+    if (customerChanged) await req.customer.save();
 
     // Hazır cizgi avatar (tətbiqdəki şəkil açarı). null / '' → avatar silinir
     if (avatarKey !== undefined) {
