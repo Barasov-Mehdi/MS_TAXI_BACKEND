@@ -22,3 +22,6 @@ scripts/loadtest/results/
 
 # OSRM marşrut məlumatı (böyük fayllar)
 osrm-data/
+
+# OpenStreetMap xəritə faylı (47 MB): yalnız import üçün lazımdır, repo/Heroku-ya getməsin
+*.osm.pbf

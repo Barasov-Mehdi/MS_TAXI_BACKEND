@@ -16,7 +16,7 @@
  *
  * Konfiqurasiya:
  *   PLAY_INTEGRITY_PACKAGES               icazəli paketlər (default: com.barastaxi,com.barasdrivers)
- *   PLAY_INTEGRITY_SERVICE_ACCOUNT_B64    Google service account JSON (base64). Yoxdursa FIREBASE_SERVICE_ACCOUNT_B64.
+ *   PLAY_INTEGRITY_SERVICE_ACCOUNT_B64    Google service account JSON (düz və ya base64). Yoxdursa mövcud FIREBASE_*_SERVICE_ACCOUNT*.
  *                                         Bu hesabın layihəsində "Play Integrity API" aktiv olmalıdır və Play Console-da
  *                                         hər iki tətbiq həmin Google Cloud layihəsinə bağlanmalıdır.
  *   PLAY_INTEGRITY_MIN_DEVICE             basic (default) | device | strong
@@ -50,16 +50,41 @@ const normNonce = (s) => String(s || '').replace(/=+$/, '').replace(/\+/g, '-').
 
 // ---------------------------------------------------------------- Google OAuth (service account)
 let serviceAccount;
+/** Düz JSON, base64 JSON və ya dırnaq içində olan hər ikisi qəbul olunur (push.service ilə eyni). */
+function parseAccount(raw) {
+  let v = String(raw || '').trim();
+  if (!v) return null;
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1).trim();
+  if (!v.startsWith('{')) v = Buffer.from(v, 'base64').toString('utf8').replace(/^\uFEFF/, '').trim();
+  const sa = JSON.parse(v);
+  if (sa.private_key) sa.private_key = String(sa.private_key).replace(/\\n/g, '\n');
+  return sa.client_email && sa.private_key ? sa : null;
+}
+/**
+ * Açar sırası: ayrıca Play Integrity açarı, sonra mövcud Firebase açarları (Firebase layihəsi = Google Cloud layihəsi;
+ * həmin layihədə "Play Integrity API" aktiv olmalıdır).
+ */
+const ACCOUNT_VARS = [
+  'PLAY_INTEGRITY_SERVICE_ACCOUNT_B64',
+  'PLAY_INTEGRITY_SERVICE_ACCOUNT',
+  'FIREBASE_SERVICE_ACCOUNT_B64',
+  'FIREBASE_SERVICE_ACCOUNT',
+  'FIREBASE_DRIVER_SERVICE_ACCOUNT_B64',
+  'FIREBASE_CUSTOMER_SERVICE_ACCOUNT_B64',
+];
 function getServiceAccount() {
   if (serviceAccount !== undefined) return serviceAccount;
-  const b64 = process.env.PLAY_INTEGRITY_SERVICE_ACCOUNT_B64 || process.env.FIREBASE_SERVICE_ACCOUNT_B64 || '';
   serviceAccount = null;
-  if (b64) {
+  for (const name of ACCOUNT_VARS) {
+    if (!process.env[name]) continue;
     try {
-      const sa = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
-      if (sa.client_email && sa.private_key) serviceAccount = sa;
+      const sa = parseAccount(process.env[name]);
+      if (sa) {
+        serviceAccount = sa;
+        break;
+      }
     } catch (e) {
-      console.error('[integrity] service account JSON oxunmadı', e && e.message);
+      console.error(`[integrity] ${name} oxunmadı`, e && e.message);
     }
   }
   return serviceAccount;

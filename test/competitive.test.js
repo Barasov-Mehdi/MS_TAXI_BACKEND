@@ -204,8 +204,8 @@ describe('integrity.service', () => {
   });
 
   test('verify: token yoxdur / tanınmayan paket / açar yoxdur (infra)', async () => {
-    delete process.env.PLAY_INTEGRITY_SERVICE_ACCOUNT_B64;
-    delete process.env.FIREBASE_SERVICE_ACCOUNT_B64;
+    ['PLAY_INTEGRITY_SERVICE_ACCOUNT_B64', 'PLAY_INTEGRITY_SERVICE_ACCOUNT', 'FIREBASE_SERVICE_ACCOUNT_B64', 'FIREBASE_SERVICE_ACCOUNT',
+      'FIREBASE_DRIVER_SERVICE_ACCOUNT_B64', 'FIREBASE_CUSTOMER_SERVICE_ACCOUNT_B64'].forEach((k) => delete process.env[k]);
     expect((await integrity.verify({ token: '', pkg: 'com.barastaxi', phone: '+994501234567' })).reason).toBe('MISSING_TOKEN');
     expect((await integrity.verify({ token: 't1', pkg: 'com.evil', phone: '+994501234567' })).reason).toBe('UNKNOWN_PACKAGE');
     const r = await integrity.verify({ token: 't2', pkg: 'com.barastaxi', phone: '+994501234567' });
@@ -215,7 +215,9 @@ describe('integrity.service', () => {
   test('verify: Google OAuth + decode axını, eyni token təkrar istifadə olunmur', async () => {
     const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
     const sa = { client_email: 'x@y.iam.gserviceaccount.com', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) };
-    process.env.PLAY_INTEGRITY_SERVICE_ACCOUNT_B64 = Buffer.from(JSON.stringify(sa)).toString('base64');
+    // Heroku-dakı kimi: mövcud Firebase dəyişənində DÜZ JSON (base64 deyil)
+    delete process.env.PLAY_INTEGRITY_SERVICE_ACCOUNT_B64;
+    process.env.FIREBASE_DRIVER_SERVICE_ACCOUNT_B64 = JSON.stringify(sa);
     const phone = '+994501234567';
     const f = jest.spyOn(global, 'fetch').mockImplementation(async (url) => {
       if (String(url).includes('oauth2')) return okJson({ access_token: 'at', expires_in: 3600 });
