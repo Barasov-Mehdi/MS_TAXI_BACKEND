@@ -2,6 +2,8 @@ const { SystemSetting } = require('../models');
 
 const DEFAULTS = {
   defaultDriverRadius: 2000,
+  // Sürücünün seçə biləcəyi ən kiçik radius (m). Çox kiçik radius sifarişləri qaçırır (sərnişin gözləyir).
+  minDriverRadius: 1500,
   maxDriverRadius: 5000,
   orderQueueActivationDistance: 100,
   maxQueuedOrders: 1,

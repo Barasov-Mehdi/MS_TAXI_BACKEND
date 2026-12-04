@@ -1,5 +1,6 @@
 const { Driver, Order } = require('../models');
 const { getSettings } = require('./settings.service');
+const { effectiveDriverRadius } = require('../utils/driverRadius');
 const { haversineMeters } = require('../utils/geo');
 const { OrderStatus } = require('../utils/orderStatus');
 const live = require('./liveLocation.service');
@@ -309,7 +310,8 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
 
     const [dlng, dlat] = driver.location.coordinates;
     const dist = haversineMeters(dlat, dlng, pickupLat, pickupLng);
-    const radius = Math.min(driver.radiusMeters || settings.defaultDriverRadius, settings.maxDriverRadius);
+    // Admin həddləri daxilində (köhnə 500 m seçimləri minDriverRadius-a qaldırılır)
+    const radius = effectiveDriverRadius(driver.radiusMeters, settings);
     if (dist > radius) {
       skipped.push({ driverId: String(driver._id), reason: 'OUT_OF_RADIUS', distM: Math.round(dist), radiusM: radius });
       continue;

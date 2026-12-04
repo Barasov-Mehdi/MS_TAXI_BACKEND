@@ -176,8 +176,9 @@ describe('yaxın sürücülər Redis-dən', () => {
 describe('dispatch namizədləri Redis-dən', () => {
   test('ən yaxın təzə sürücü birinci, konum canlıdır', async () => {
     const matching = require('../src/services/matching.service');
-    addDriver('far', { walletBalanceMinor: 1000, ratingAvg: 5 });
-    addDriver('close', { walletBalanceMinor: 1000, ratingAvg: 5 });
+    // radiusMeters açıq verilir: əvvəl radius yox idi və NaN müqayisəsi hər məsafəni keçirirdi
+    addDriver('far', { walletBalanceMinor: 1000, ratingAvg: 5, radiusMeters: 3000 });
+    addDriver('close', { walletBalanceMinor: 1000, ratingAvg: 5, radiusMeters: 3000 });
     await send('far', BAKU.lat + 0.02, BAKU.lng);
     await send('close', BAKU.lat + 0.003, BAKU.lng);
     const list = await matching.findEligibleDrivers(BAKU.lng, BAKU.lat, {});

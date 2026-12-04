@@ -4,6 +4,7 @@ const Joi = require('joi');
 const { authenticate, requireRoles } = require('../middleware/auth');
 const { ok, AppError } = require('../utils/errors');
 const { getSettings } = require('../services/settings.service');
+const { radiusLimits } = require('../utils/driverRadius');
 const orderService = require('../services/order.service');
 const dispatchService = require('../services/dispatch.service');
 const locationService = require('../services/location.service');
@@ -124,7 +125,9 @@ async function loadVehicle(driver) {
 async function limits() {
   const st = await getSettings();
   return {
-    maxDriverRadius: st.maxDriverRadius,
+    maxDriverRadius: radiusLimits(st).max,
+    // Sürücünün seçə biləcəyi ən kiçik radius (admin ayarı)
+    minDriverRadius: radiusLimits(st).min,
     defaultDriverRadius: st.defaultDriverRadius,
     // Tətbiq tarifi buradan göstərir (sabit kod yox): admin ayarı dəyişəndə tətbiq də dəyişir
     commission: {
@@ -153,6 +156,8 @@ router.get('/me', async (req, res, next) => {
     // Köhnə sənədlərdə radius admin həddindən böyük ola bilər (məs. 45000 → tətbiqdə "45.0 km"):
     // axtarışda onsuz da maxDriverRadius ilə məhdudlaşır, ona görə tətbiqə real işləyən dəyər qaytarılır.
     if (lim.maxDriverRadius && driver.radiusMeters > lim.maxDriverRadius) driver.radiusMeters = lim.maxDriverRadius;
+    // Köhnə kiçik seçim (məs. 500 m) minimuma qaldırılmış göstərilir: axtarış da onu istifadə edir
+    if (lim.minDriverRadius && driver.radiusMeters < lim.minDriverRadius) driver.radiusMeters = lim.minDriverRadius;
     let extras = await meExtras(req.driver);
     // Şəhər / avtomobil admin tərəfindən dəyişibsə keş köhnədir: dərhal yenilə
     if (extras.cityId !== String(req.driver.cityId || '') || extras.vehicleId !== String(req.driver.vehicleId || '')) {
@@ -472,8 +477,10 @@ router.patch('/radius', async (req, res, next) => {
   try {
     const settings = await getSettings();
     const r = Math.round(Number(req.body.radiusMeters));
-    if (!r || r < 500 || r > settings.maxDriverRadius) {
-      throw new AppError('INVALID_RADIUS', `Radius 500 m ilə ${settings.maxDriverRadius} m arasında olmalıdır`, 400);
+    const { min, max } = radiusLimits(settings);
+    if (!r || r < min || r > max) {
+      const km = (m) => (m % 1000 ? (m / 1000).toFixed(1) : String(m / 1000));
+      throw new AppError('INVALID_RADIUS', `Radius ${km(min)} km ilə ${km(max)} km arasında olmalıdır`, 400, { min, max });
     }
     req.driver.radiusMeters = r;
     await req.driver.save();

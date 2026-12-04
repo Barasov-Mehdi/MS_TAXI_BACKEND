@@ -331,3 +331,21 @@ describe('smsGuard', () => {
     expect(g.bakuDay(Date.UTC(2026, 11, 3, 20, 0)).endsAt.toISOString()).toBe('2026-12-04T20:00:00.000Z');
   });
 });
+
+// ---------------------------------------------------------------- Sürücü radiusu: minimum 1.5 km (admin ayarı)
+describe('driverRadius', () => {
+  const { radiusLimits, effectiveDriverRadius } = require('../src/utils/driverRadius');
+
+  test('köhnə 500 m seçimi minimuma qaldırılır, böyük dəyər maksimuma endirilir', () => {
+    const st = { minDriverRadius: 1500, maxDriverRadius: 5000, defaultDriverRadius: 2000 };
+    expect(effectiveDriverRadius(500, st)).toBe(1500);
+    expect(effectiveDriverRadius(3000, st)).toBe(3000);
+    expect(effectiveDriverRadius(45000, st)).toBe(5000);
+    expect(effectiveDriverRadius(null, st)).toBe(2000);
+  });
+
+  test('ayar yoxdursa default 1.5–5 km; min > max olarsa max qalib gəlir', () => {
+    expect(radiusLimits({})).toEqual({ min: 1500, max: 5000 });
+    expect(radiusLimits({ minDriverRadius: 6000, maxDriverRadius: 4000 })).toEqual({ min: 4000, max: 4000 });
+  });
+});
