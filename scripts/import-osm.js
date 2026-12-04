@@ -126,6 +126,10 @@ async function write(input) {
   const edited = new Set((await KnownPlace.find({ source: 'osm', edited: true }).select('osmId').lean()).map((d) => d.osmId));
   if (edited.size) console.log(`[osm] admin redaktə etdiyi ${edited.size} yer saxlanılır`);
   places = places.filter((p) => !edited.has(p.osmId));
+  // Admin "Ünvan təmizliyi" bölməsindən sildiyi OSM yerləri geri gətirilmir
+  const tombstones = new Set((await mongoose.connection.collection('osm_tombstones').find({}, { projection: { _id: 1 } }).toArray()).map((d) => d._id));
+  if (tombstones.size) console.log(`[osm] admin sildiyi ${tombstones.size} yer gətirilmir`);
+  places = places.filter((p) => !tombstones.has(p.osmId));
   const BATCH = 1000;
   let done = 0;
   for (let i = 0; i < places.length; i += BATCH) {

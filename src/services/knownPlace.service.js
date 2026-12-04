@@ -308,6 +308,11 @@ async function houseNumbersInTile(tile) {
   return data;
 }
 
+/** Toplu silmədən sonra bütün ev nömrəsi keşi silinir. */
+function clearHouseCache() {
+  houseCache.clear();
+}
+
 /** Admin ev əlavə edəndə / dəyişəndə həmin kafelin keşi silinir (dərhal görünsün). */
 function forgetHouseTileAt(coordinates) {
   if (!Array.isArray(coordinates)) return;
@@ -522,6 +527,7 @@ module.exports = {
   searchCached,
   clearSearchCache,
   forgetHouseTileAt,
+  clearHouseCache,
   SETTLEMENT_MAX_M,
   validPoint,
   textScore,

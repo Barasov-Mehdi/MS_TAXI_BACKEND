@@ -15,6 +15,15 @@
  *  PATCH  /admin/known-places/houses/:id   { street?, houseNumber?, lat?, lng?, active? }
  *  Silmək: DELETE /admin/known-places/:id
  *
+ *  "Ünvan təmizliyi" (yalnız baş admin; bax services/placeCleanup.service.js):
+ *  GET    /admin/known-places/cleanup/regions                       bölgələr (Bakı, Zaqatala, Gəncə …)
+ *  GET    /admin/known-places/cleanup?lat=&lng=&radiusKm=&source=&kind=&active=&q=&page=&limit=
+ *  POST   /admin/known-places/cleanup/delete           { ids: [...] }                    seçilmişləri sil
+ *  POST   /admin/known-places/cleanup/delete-matching  { ...süzgəc, expectedTotal }       süzgəcə uyğun hamısını sil
+ *  GET    /admin/known-places/cleanup/duplicates?...süzgəc&distanceM=100&page=          təkrar qrupları
+ *  POST   /admin/known-places/cleanup/duplicates/clean { ...süzgəc, distanceM, expectedExtras }  bütün təkrarları sil
+ *  Silinən OSM yerləri növbəti importda geri gəlmir (osm_tombstones).
+ *
  *  kind: city | village | district | street | address | poi (standart: poi)
  *  rank: 0-100 — böyük dəyər axtarışda yuxarı çıxır (məs. məşhur məkan üçün 10-20)
  */
@@ -24,6 +33,8 @@ const { ok, AppError } = require('../utils/errors');
 const { AuditLog } = require('../models');
 const knownPlaces = require('../services/knownPlace.service');
 const houses = require('../services/houseAdmin.service');
+const cleanup = require('../services/placeCleanup.service');
+const { requireSuperAdmin } = require('../middleware/adminScope');
 
 router.use(authenticate, requireRoles('ADMIN'));
 
@@ -44,6 +55,52 @@ router.get('/reverse', async (req, res, next) => {
     const pt = knownPlaces.validPoint(req.query.lat, req.query.lng);
     if (!pt) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
     ok(res, { place: await knownPlaces.reverse(pt) });
+  } catch (e) { next(e); }
+});
+
+// ---------------------------------------------------------------- ünvan təmizliyi (baş admin)
+router.get('/cleanup/regions', requireSuperAdmin, async (req, res, next) => {
+  try {
+    ok(res, { regions: await cleanup.regions() });
+  } catch (e) { next(e); }
+});
+
+router.get('/cleanup', requireSuperAdmin, async (req, res, next) => {
+  try {
+    ok(res, await cleanup.list(req.query || {}));
+  } catch (e) { next(e); }
+});
+
+router.get('/cleanup/duplicates', requireSuperAdmin, async (req, res, next) => {
+  try {
+    ok(res, await cleanup.duplicates(req.query || {}));
+  } catch (e) { next(e); }
+});
+
+router.post('/cleanup/delete', requireSuperAdmin, async (req, res, next) => {
+  try {
+    const ids = (req.body && req.body.ids) || [];
+    const result = await cleanup.deleteByIds(ids);
+    audit(req, 'KNOWN_PLACE_BULK_DELETE', null, { count: result.deleted, selected: ids.length });
+    ok(res, result);
+  } catch (e) { next(e); }
+});
+
+router.post('/cleanup/delete-matching', requireSuperAdmin, async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const result = await cleanup.deleteMatching(body);
+    audit(req, 'KNOWN_PLACE_FILTER_DELETE', null, { count: result.deleted, filter: { lat: body.lat, lng: body.lng, radiusKm: body.radiusKm, source: body.source, kind: body.kind, q: body.q, region: body.regionName } });
+    ok(res, result);
+  } catch (e) { next(e); }
+});
+
+router.post('/cleanup/duplicates/clean', requireSuperAdmin, async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const result = await cleanup.cleanDuplicates(body);
+    audit(req, 'KNOWN_PLACE_DUPLICATES_CLEAN', null, { count: result.deleted, groups: result.groups, region: body.regionName, distanceM: body.distanceM });
+    ok(res, result);
   } catch (e) { next(e); }
 });
 

@@ -349,3 +349,73 @@ describe('driverRadius', () => {
     expect(radiusLimits({ minDriverRadius: 6000, maxDriverRadius: 4000 })).toEqual({ min: 4000, max: 4000 });
   });
 });
+
+// ---------------------------------------------------------------- Ünvan təmizliyi (bölgə, seçib silmə, təkrarlar)
+describe('placeCleanup', () => {
+  const cleanup = require('../src/services/placeCleanup.service');
+  const { KnownPlace } = require('../src/models');
+  const mongoose = require('mongoose');
+  const oid = () => new mongoose.Types.ObjectId();
+  const place = (o) => ({ _id: oid(), kind: 'poi', source: 'osm', active: true, rank: 0, createdAt: new Date('2026-01-01'), ...o });
+  const at = (lat, lng) => ({ type: 'Point', coordinates: [lng, lat] });
+
+  test('süzgəc: bölgə (mərkəz + radius), mənbə, növ', () => {
+    const f = cleanup.buildFilter({ lat: '41.6336', lng: '46.6431', radiusKm: '15', source: 'osm', kind: 'address' });
+    expect(f.location.$geoWithin.$centerSphere[0]).toEqual([46.6431, 41.6336]);
+    expect(f.location.$geoWithin.$centerSphere[1]).toBeCloseTo(15 / 6378.1, 8);
+    expect(f.source).toBe('osm');
+    expect(f.kind).toBe('address');
+    expect(cleanup.buildFilter({ source: 'xyz', kind: 'bad' })).toEqual({});
+  });
+
+  test('təkrar açarı Azərbaycan hərflərini nəzərə alır', () => {
+    const a = cleanup.dupKey({ name: 'ƏLİ APTEKİ', address: 'Zaqatala', kind: 'poi' });
+    const b = cleanup.dupKey({ name: ' əli  aptеki'.replace('е', 'e'), address: 'zaqatala', kind: 'poi' });
+    expect(a).toBe(b);
+  });
+
+  test('təkrarlar: eyni məlumat + yaxın → qrup; eyni ad amma uzaq → ayrı; admin yeri saxlanılır', async () => {
+    const docs = [
+      place({ name: 'Bravo', address: 'Zaqatala', location: at(41.6336, 46.6431) }),
+      place({ name: 'bravo', address: 'Zaqatala', location: at(41.6337, 46.6432), source: 'admin' }),
+      place({ name: 'Bravo', address: 'Zaqatala', location: at(41.6500, 46.6600) }), // ~2 km uzaqda: başqa filial
+      place({ name: 'Aptek', address: 'Zaqatala', location: at(41.6336, 46.6431) }),
+    ];
+    jest.spyOn(KnownPlace, 'find').mockReturnValue({
+      select: () => ({ lean: () => ({ batchSize: () => ({ cursor: () => ({ close: async () => {}, async *[Symbol.asyncIterator]() { yield* docs; } }) }) }) }),
+    });
+    const r = await cleanup.duplicates({ distanceM: 100 });
+    expect(r.totalGroups).toBe(1);
+    expect(r.extras).toBe(1);
+    expect(r.groups[0].items).toHaveLength(2);
+    expect(r.groups[0].keepId).toBe(String(docs[1]._id)); // admin yeri
+  });
+
+  test('hamısını sil: say dəyişibsə silinmir (409), süzgəcsiz bütün baza silinmir', async () => {
+    jest.spyOn(KnownPlace, 'countDocuments').mockResolvedValue(120);
+    const del = jest.spyOn(KnownPlace, 'deleteMany');
+    await expect(cleanup.deleteMatching({ source: 'osm', expectedTotal: 100 })).rejects.toMatchObject({ code: 'COUNT_CHANGED', status: 409 });
+    await expect(cleanup.deleteMatching({ expectedTotal: 120 })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(del).not.toHaveBeenCalled();
+  });
+
+  test('seçib silmə: boş / çox böyük siyahı rədd edilir', async () => {
+    await expect(cleanup.deleteByIds([])).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await expect(cleanup.deleteByIds(Array.from({ length: 2001 }, () => String(oid())))).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+
+  test('bölgələr: admin şəhəri eyni adlı hazır bölgəni əvəz edir', async () => {
+    const { City } = require('../src/models');
+    jest.spyOn(City, 'find').mockReturnValue({ sort: () => ({ lean: async () => [
+      { _id: oid(), name: 'Zaqatala', center: { lat: 41.63, lng: 46.64 }, radiusKm: 20 },
+      { _id: oid(), name: 'Mərkəzsiz', center: { lat: null, lng: null } },
+    ] }) });
+    const list = await cleanup.regions();
+    const zaq = list.filter((x) => x.name === 'Zaqatala');
+    expect(zaq).toHaveLength(1);
+    expect(zaq[0].radiusKm).toBe(20);
+    expect(zaq[0].cityId).toBeTruthy();
+    expect(list.some((x) => x.name === 'Bakı')).toBe(true);
+    expect(list.some((x) => x.name === 'Mərkəzsiz')).toBe(false);
+  });
+});
