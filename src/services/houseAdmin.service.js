@@ -279,17 +279,27 @@ async function updateHouse(id, body) {
   const place = await KnownPlace.findById(id);
   if (!place) throw new AppError('PLACE_NOT_FOUND', 'Ev tapılmadı', 404);
   if (place.kind !== 'address' && place.kind !== 'poi') throw new AppError('PLACE_NOT_FOUND', 'Ev tapılmadı', 404);
-  const patch = cleanHouse(body || {}, { partial: true });
   const [lng0, lat0] = place.location.coordinates;
   const oldNumber = place.houseNumber || houseNumberFromName(place.name) || '';
+  // OSM evində küçə olmaya bilər (kəndlərdə addr:street əvəzinə addr:place): alt sətirdəki kənd adı küçə sayılır
+  const oldStreet = place.street || streetFromName(place.name, oldNumber) || String(place.address || '').split(',')[0].trim();
+  // Dəyişməyən sahə yoxlanılmır: OSM-də nömrə "12;14" / "12 к1" kimi qeyri-standart ola bilər — yalnız küçəni
+  // dəyişəndə və ya evi sürüşdürəndə köhnə nömrə səbəbilə xəta çıxmasın
+  const input = { ...(body || {}) };
+  const same = (a, b) => normalizeText(String(a || '')) === normalizeText(String(b || ''));
+  if (input.houseNumber !== undefined && same(String(input.houseNumber).replace(/\s+/g, ''), oldNumber.replace(/\s+/g, ''))) delete input.houseNumber;
+  // Boş küçə: OSM evində küçə heç olmayıbsa "dəyişməyib" sayılır (panel boş sahə göndərir)
+  if (input.street !== undefined && (same(input.street, oldStreet) || (!String(input.street || '').trim() && !place.street))) delete input.street;
+  const patch = cleanHouse(input, { partial: true });
   const current = {
-    street: place.street || streetFromName(place.name, oldNumber),
+    street: oldStreet,
     houseNumber: oldNumber,
     pt: { lat: lat0, lng: lng0 },
   };
   const next = { ...current, ...patch };
   if (!next.street) throw new AppError('VALIDATION_ERROR', 'Küçə (və ya kənd) adını yazın', 400);
   if (!next.houseNumber) throw new AppError('VALIDATION_ERROR', 'Ev nömrəsini yazın', 400);
+  // Təkrar yoxlanışı yalnız küçə / nömrə həqiqətən dəyişəndə (OSM-də eyni evin bina + giriş nöqtəsi ola bilər)
   if (patch.street || patch.houseNumber) {
     const dup = await findDuplicate(next, place._id);
     if (dup) throw new AppError('HOUSE_EXISTS', `${dup.name} artıq var`, 409, toHouse(dup));

@@ -419,3 +419,41 @@ describe('placeCleanup', () => {
     expect(list.some((x) => x.name === 'Mərkəzsiz')).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------- OSM evinin redaktəsi
+describe('houseAdmin.updateHouse: OSM evləri', () => {
+  const houses = require('../src/services/houseAdmin.service');
+  const { KnownPlace } = require('../src/models');
+  const mongoose = require('mongoose');
+  const osmHouse = (o = {}) => {
+    const doc = {
+      _id: new mongoose.Types.ObjectId(), kind: 'address', source: 'osm', active: true, name: '12;14', address: 'Mamrux, Zaqatala',
+      houseNumber: '12;14', street: undefined, location: { type: 'Point', coordinates: [46.6431, 41.6336] }, tokens: [], ...o,
+    };
+    doc.save = jest.fn(async () => doc);
+    doc.toObject = () => ({ ...doc });
+    return doc;
+  };
+  beforeEach(() => {
+    jest.spyOn(KnownPlace, 'find').mockReturnValue({ select: () => ({ limit: () => ({ lean: async () => [] }) }) });
+    jest.spyOn(KnownPlace, 'aggregate').mockResolvedValue([]);
+  });
+
+  test('küçəsi olmayan, nömrəsi qeyri-standart OSM evi sürüşdürülə və göstərilə bilir', async () => {
+    const doc = osmHouse();
+    jest.spyOn(KnownPlace, 'findById').mockResolvedValue(doc);
+    const r = await houses.updateHouse(String(doc._id), { lat: 41.6337, lng: 46.6432, street: '', houseNumber: '12;14', active: true });
+    expect(doc.save).toHaveBeenCalled();
+    expect(doc.edited).toBe(true);
+    expect(r.houseNumber).toBe('12;14');
+  });
+
+  test('dəyişməyən sahələr göndərilsə təkrar xətası verilmir; yeni nömrə yoxlanılır', async () => {
+    const doc = osmHouse({ houseNumber: '7', street: 'Nizami küçəsi', name: 'Nizami küçəsi 7' });
+    jest.spyOn(KnownPlace, 'findById').mockResolvedValue(doc);
+    const dupSpy = KnownPlace.find;
+    await houses.updateHouse(String(doc._id), { street: 'Nizami küçəsi', houseNumber: '7', active: false });
+    expect(dupSpy).not.toHaveBeenCalled();
+    await expect(houses.updateHouse(String(doc._id), { houseNumber: '7;9' })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+});
