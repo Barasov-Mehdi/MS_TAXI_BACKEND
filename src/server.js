@@ -88,6 +88,11 @@ app.use('/auth', require('./routes/auth.routes'));
 const { placesRouter, scheduledRouter } = require('./routes/customerPlaces.routes');
 app.use('/customers/places', placesRouter);
 app.use('/customers/scheduled-rides', scheduledRouter);
+// Şəhərlərarası paylaşımlı taksi (müştəri / sürücü / admin) — ümumi router-lərdən əvvəl
+const intercity = require('./routes/intercity.routes');
+app.use('/customers/intercity', intercity.customerRouter);
+app.use('/drivers/intercity', intercity.driverRouter);
+app.use('/admin/intercity', intercity.adminRouter);
 app.use('/customers', require('./routes/customer.routes'));
 app.use('/drivers', require('./routes/driver.routes'));
 // Xəritədə ev nömrələri (müştəri + sürücü)
@@ -139,6 +144,8 @@ async function start() {
   require('./services/scheduledRide.service').startScheduler(undefined, { isLeader });
   // Köhnə bitmiş sifarişlərin arxivi (ORDER_ARCHIVE_AFTER_DAYS verilibsə; yalnız liderdə)
   require('./services/archive.service').startScheduler(undefined, { isLeader });
+  // Şəhərlərarası səfərlər: vaxtı bitmiş seçimlər / başlanmamış elanlar / unudulmuş səfərlər (yalnız liderdə)
+  require('./services/intercity/intercity.service').startScheduler(undefined, { isLeader });
   // Redis-dəki canlı konum: uzun müddət konum göndərməyən sürücülər axtarışdan çıxarılır (yalnız liderdə)
   require('./services/liveLocation.service').startCleanup({ isLeader });
 }
@@ -163,6 +170,7 @@ async function shutdown(signal) {
     require('./services/news.service').stopScheduler();
     require('./services/scheduledRide.service').stopScheduler();
     require('./services/archive.service').stopScheduler();
+    require('./services/intercity/intercity.service').stopScheduler();
     await require('./services/archive.service').close();
     require('./services/liveLocation.service').stopCleanup();
     require('./services/hotCache.service').stop();
