@@ -424,6 +424,49 @@ describe('səfərin həyat dövrü', () => {
   });
 });
 
+describe('adi sifarişlərlə əlaqə (3 saat qalmış blok)', () => {
+  const inMin = (m) => svc.utcToLocal(new Date(Date.now() + m * 60000));
+  test('yola düşməyə 3 saatdan az qalıbsa sürücü bloklanır, çox qalıbsa yox', async () => {
+    const soon = inMin(120);
+    await newTrip(driver, { date: soon.date, time: soon.time });
+    const later = inMin(6 * 60);
+    await newTrip(driver2, { date: later.date, time: later.time });
+    const blocked = await svc.driversBlockedByIntercity([driver._id, driver2._id]);
+    expect(blocked.has(String(driver._id))).toBe(true);
+    expect(blocked.has(String(driver2._id))).toBe(false);
+    const st = await svc.driverIntercityStatus(driver);
+    expect(st).toMatchObject({ blocked: true, reason: 'SOON' });
+    expect(st.message).toMatch(/dəqiqə qalıb/);
+    expect((await svc.driverIntercityStatus(driver2)).blocked).toBe(false);
+  });
+  test('deaktiv / ləğv edilmiş elan bloklamır; səfər başlayanda bloklanır', async () => {
+    mockCfg = { startEarlyMinutes: 300 };
+    const soon = inMin(60);
+    const t = await newTrip(driver, { date: soon.date, time: soon.time });
+    await svc.deactivateTrip(driver, t.id);
+    expect(await svc.isDriverBlockedByIntercity(driver._id)).toBe(false);
+    await svc.activateTrip(driver, t.id);
+    expect(await svc.isDriverBlockedByIntercity(driver._id)).toBe(true);
+    await svc.startTrip(driver, t.id);
+    expect((await svc.driverIntercityStatus(driver)).reason).toBe('ON_TRIP');
+    await svc.completeTrip(driver, t.id);
+    expect(await svc.isDriverBlockedByIntercity(driver._id)).toBe(false);
+  });
+  test('ayarda 0 → blok söndürülüb', async () => {
+    mockCfg = { blockOrdersBeforeMinutes: 0 };
+    const soon = inMin(30);
+    await newTrip(driver, { date: soon.date, time: soon.time });
+    expect(await svc.isDriverBlockedByIntercity(driver._id)).toBe(false);
+  });
+  test('gecə yola düşmə: istirahət xəbərdarlığı', () => {
+    const cfg = { nightStartHour: 22, nightEndHour: 6 };
+    expect(svc.isNightTime('23:30', cfg)).toBe(true);
+    expect(svc.isNightTime('02:00', cfg)).toBe(true);
+    expect(svc.isNightTime('06:00', cfg)).toBe(false);
+    expect(svc.isNightTime('14:00', cfg)).toBe(false);
+  });
+});
+
 describe('vaxt (UTC+4)', () => {
   test('yerli tarix/saat ↔ UTC', () => {
     expect(svc.localToUtc('2026-12-20', '09:30').toISOString()).toBe('2026-12-20T05:30:00.000Z');

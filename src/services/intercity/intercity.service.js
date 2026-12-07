@@ -52,6 +52,11 @@ const DEFAULTS = Object.freeze({
   autoCompleteHours: 24,
   // Eyni sürücünün iki elanı arasında ən az fərq (dəqiqə)
   tripGapMinutes: 90,
+  // Şəhərlərarası səfərə bu qədər dəqiqə qalanda (və səfər zamanı) sürücüyə adi sifariş göndərilmir. 0 → söndürülüb
+  blockOrdersBeforeMinutes: 180,
+  // "Gecə" yola düşmə (sürücüyə istirahət xəbərdarlığı): bu saatlar arası (Bakı vaxtı)
+  nightStartHour: 22,
+  nightEndHour: 6,
 });
 
 const LIMITS = {
@@ -67,6 +72,9 @@ const LIMITS = {
   expireAfterHours: [1, 72],
   autoCompleteHours: [1, 168],
   tripGapMinutes: [0, 1440],
+  blockOrdersBeforeMinutes: [0, 1440],
+  nightStartHour: [0, 23],
+  nightEndHour: [0, 23],
 };
 
 async function getConfig() {
@@ -1355,6 +1363,82 @@ async function adminDeleteRoute(id) {
   return cur;
 }
 
+// ------------------------------------------------------------------ adi sifarişlərlə əlaqə
+
+/**
+ * Şəhərlərarası səfəri yaxınlaşan (və ya artıq yolda olan) sürücülər: onlara adi sifariş göndərilmir və qəbul etdirilmir.
+ *  - STARTED səfər → bloklu
+ *  - ACTIVE / FULLY_BOOKED səfər, yola düşməyə blockOrdersBeforeMinutes-dən az qalıb (gecikmiş, amma hələ
+ *    bağlanmamış səfər də daxil) → bloklu
+ * DRAFT (deaktiv) elan bloklamır. Xəta olsa sifariş axını pozulmasın deyə heç kim bloklanmır.
+ * @returns {Promise<Set<string>>} bloklu sürücülərin id-ləri
+ */
+async function driversBlockedByIntercity(driverIds, now = new Date()) {
+  const out = new Set();
+  const ids = (driverIds || []).map((x) => oid(x)).filter(Boolean);
+  if (!ids.length || !IntercityTrip || typeof IntercityTrip.find !== 'function') return out;
+  try {
+    const cfg = await getConfig();
+    if (!cfg.blockOrdersBeforeMinutes) return out;
+    const until = new Date(now.getTime() + cfg.blockOrdersBeforeMinutes * 60000);
+    const since = new Date(now.getTime() - cfg.expireAfterHours * 3600000);
+    const list = await IntercityTrip.find({
+      driverId: { $in: ids },
+      $or: [
+        { status: 'STARTED' },
+        { status: { $in: ['ACTIVE', 'FULLY_BOOKED'] }, departAt: { $lte: until, $gte: since } },
+      ],
+    }).select('driverId').lean();
+    (list || []).forEach((t) => out.add(String(t.driverId)));
+  } catch (e) {
+    console.error('[intercity] blok yoxlaması', e && e.message);
+  }
+  return out;
+}
+
+async function isDriverBlockedByIntercity(driverId, now = new Date()) {
+  return (await driversBlockedByIntercity([driverId], now)).has(String(driverId));
+}
+
+function isNightTime(localTime, cfg) {
+  const h = Number(String(localTime || '').slice(0, 2));
+  if (!Number.isInteger(h)) return false;
+  const { nightStartHour: a, nightEndHour: b } = cfg;
+  return a === b ? false : a < b ? h >= a && h < b : h >= a || h < b;
+}
+
+/**
+ * Sürücü tətbiqi üçün: adi sifarişlər hazırda bloklanıbmı, hansı səfərə görə; gecə yola düşmədirsə istirahət xəbərdarlığı.
+ * { blocked, reason: 'SOON'|'ON_TRIP'|null, trip, night, minutesLeft, blockMinutes, message, restMessage }
+ */
+async function driverIntercityStatus(driver, now = new Date()) {
+  const cfg = await getConfig();
+  const next = await IntercityTrip.findOne({
+    driverId: driver._id,
+    $or: [
+      { status: 'STARTED' },
+      { status: { $in: ['ACTIVE', 'FULLY_BOOKED'] }, departAt: { $gte: new Date(now.getTime() - cfg.expireAfterHours * 3600000) } },
+    ],
+  }).sort({ departAt: 1 }).lean();
+  if (!next) return { blocked: false, reason: null, trip: null, night: false, minutesLeft: null, blockMinutes: cfg.blockOrdersBeforeMinutes };
+  const minutesLeft = Math.round((new Date(next.departAt).getTime() - now.getTime()) / 60000);
+  const onTrip = next.status === 'STARTED';
+  const blocked = cfg.blockOrdersBeforeMinutes > 0 && (onTrip || minutesLeft <= cfg.blockOrdersBeforeMinutes);
+  const night = isNightTime(next.localTime, cfg);
+  return {
+    blocked,
+    reason: blocked ? (onTrip ? 'ON_TRIP' : 'SOON') : null,
+    trip: { id: idStr(next._id), from: next.fromName, to: next.toName, date: next.localDate, time: next.localTime, departAt: next.departAt, status: next.status },
+    night,
+    minutesLeft,
+    blockMinutes: cfg.blockOrdersBeforeMinutes,
+    message: !blocked ? null : onTrip
+      ? 'Şəhərlərarası səfərdəsiniz — adi sifarişlər göndərilmir.'
+      : `Şəhərlərarası səfərinizə ${Math.max(0, minutesLeft)} dəqiqə qalıb — yeni sifarişlər göndərilmir.`,
+    restMessage: night && blocked && !onTrip ? 'Sizin və müştərilərin təhlükəsizliyi bizim üçün önəmlidir, istirahət edin.' : null,
+  };
+}
+
 // ------------------------------------------------------------------ planlaşdırıcı (yalnız lider instansiya)
 
 const TICK_MS = 60 * 1000;
@@ -1475,6 +1559,11 @@ module.exports = {
   adminCreateRoute,
   adminUpdateRoute,
   adminDeleteRoute,
+  // adi sifarişlərlə əlaqə
+  driversBlockedByIntercity,
+  isDriverBlockedByIntercity,
+  driverIntercityStatus,
+  isNightTime,
   // scheduler
   sweep,
   startScheduler,

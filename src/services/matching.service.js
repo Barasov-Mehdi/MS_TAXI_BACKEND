@@ -366,6 +366,20 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
     });
   }
 
+  // Şəhərlərarası səfərə az qalan / yolda olan sürücülərə adi sifariş göndərilmir (bir sorğu ilə)
+  if (candidates.length) {
+    // eslint-disable-next-line global-require
+    const blocked = await require('./intercity/intercity.service').driversBlockedByIntercity(candidates.map((c) => c.driver._id), now);
+    if (blocked.size) {
+      for (let i = candidates.length - 1; i >= 0; i -= 1) {
+        if (blocked.has(String(candidates[i].driver._id))) {
+          skipped.push({ driverId: String(candidates[i].driver._id), reason: 'INTERCITY_SOON' });
+          candidates.splice(i, 1);
+        }
+      }
+    }
+  }
+
   // Diaqnostika yalnız ehtiyat (relaxed) axtarış da boş qalanda: hər iki mərhələdə log yazılmasın
   if (!candidates.length && relaxed) {
     await logWhyNoCandidates(pickupLng, pickupLat, nearby.length, skipped, excludeIds);

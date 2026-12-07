@@ -408,6 +408,11 @@ async function acceptOrder({ orderId, driver, user }) {
       // Sürücü artıq seçilib: mövqe yaşı / GPS dəqiqliyi burada yoxlanılmır (ekran kilidli qəbul rədd edilməsin)
       const gate = matchingService.driverCanTakeNewOrder(freshDriver, settings, now, { forAccept: true });
       if (!gate.ok) throw new AppError('DRIVER_NOT_ELIGIBLE', gate.reason, 409);
+      // Şəhərlərarası səfərə az qalıb / yoldadır: adi sifariş qəbul edilmir
+      // eslint-disable-next-line global-require
+      if (await require('./intercity/intercity.service').isDriverBlockedByIntercity(freshDriver._id, now)) {
+        throw new AppError('DRIVER_NOT_ELIGIBLE', 'INTERCITY_SOON', 409);
+      }
 
       let queued = false;
       if (gate.requiresNearDestination) {

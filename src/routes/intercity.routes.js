@@ -14,6 +14,7 @@
  *
  * SÜRÜCÜ   /drivers/intercity
  *   GET    /config                         elan forması: şəhərlər, qiymət həddləri, avtomobil, limit, sxem
+ *   GET    /status                         adi sifarişlər şəhərlərarası səfərə görə bloklanıbmı (+ gecə istirahət xəbərdarlığı)
  *   GET    /trips?scope=active|history
  *   POST   /trips  {fromCityId, toCityId, date, time, seatPriceMinor, note?, publish?}
  *   GET    /trips/:id                      elan + oturacaqlar + sərnişinlər
@@ -71,6 +72,7 @@ const driverRouter = express.Router();
 driverRouter.use(authenticate, requireRoles('DRIVER'));
 
 driverRouter.get('/config', wrap(async (req, res) => ok(res, await svc.driverConfig(req.driver))));
+driverRouter.get('/status', wrap(async (req, res) => ok(res, await svc.driverIntercityStatus(req.driver))));
 driverRouter.get('/trips', wrap(async (req, res) => ok(res, await svc.driverTrips(req.driver, req.query))));
 driverRouter.post('/trips', wrap(async (req, res) => ok(res, { trip: await svc.createTrip(req.driver, req.body || {}) }, {}, 201)));
 driverRouter.get('/trips/:id', wrap(async (req, res) => ok(res, { trip: await svc.driverTripDetail(req.driver, req.params.id) })));
