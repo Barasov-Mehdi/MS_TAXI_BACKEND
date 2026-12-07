@@ -322,6 +322,18 @@ describe('admin', () => {
     expect(t.maxPassengers).toBe(6);
     expect(t.seats).toHaveLength(6);
   });
+  test('avtomobilin yeni limiti açıq elanlara da tətbiq olunur (artım və azalma)', async () => {
+    const t = await newTrip();
+    const d = await M.Driver.findById(driver._id);
+    await svc.adminSetVehicleConfig(d, { maxPassengers: 4 });
+    expect((await svc.driverTripDetail(driver, t.id)).maxPassengers).toBe(4);
+    await hold(0, t.id, ['FR', 'RL']);
+    await confirm(0, t.id, [{ seat: 'FR', gender: 'M' }, { seat: 'RL', gender: 'M' }]);
+    await svc.adminSetVehicleConfig(d, { maxPassengers: 1 });
+    expect((await svc.driverTripDetail(driver, t.id)).maxPassengers).toBe(2); // tutulmuş yerlərdən az olmur
+    await svc.adminSetVehicleConfig(d, { maxPassengers: null });
+    expect((await svc.driverTripDetail(driver, t.id)).maxPassengers).toBe(3); // standart
+  });
   test('admin elan üzrə limiti dəyişir; tutulmuş yerlərdən az ola bilməz; dolanda FULLY_BOOKED', async () => {
     const t = await newTrip();
     await hold(0, t.id, ['FR', 'RL']);

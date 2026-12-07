@@ -1260,12 +1260,17 @@ async function adminSetVehicleConfig(driver, body = {}) {
   }
   if (!Object.keys(set).length) return adminVehicleConfig(driver);
   await Vehicle.updateOne({ _id: vehicle._id }, { $set: set });
-  // Açıq elanlar: tutum azalıbsa limit də endirilir (tutulmuş yerlərdən az olmamaqla). Yeni limit yeni elanlara aiddir.
+  // Açıq elanlar da yeni limitə keçir (elanın öz sxeminin tutumundan çox, tutulmuş yerlərdən az olmamaqla)
+  const cfg = await getConfig();
+  if (body.maxPassengers !== undefined) {
+    next.intercity.maxPassengers = set['intercity.maxPassengers'];
+  }
+  const newMax = vehicleMaxPassengers(next, cfg).maxPassengers;
   const open = await IntercityTrip.find({ vehicleId: vehicle._id, status: { $in: OPEN_TRIP } }).select('_id').lean();
   for (const t of open) {
     await casTrip(t._id, (tr) => {
       const layoutCap = L.legalCapacity(L.getLayout(tr.layout), next);
-      const want = Math.min(tr.maxPassengers, layoutCap);
+      const want = Math.min(newMax, layoutCap);
       const n = Math.max(want, S.occupiedCount(tr.seats, new Date(), null));
       if (n === tr.maxPassengers) return null;
       return { set: { maxPassengers: n, status: S.statusAfter(tr.status, tr.seats, n) } };
