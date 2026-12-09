@@ -1,0 +1,29 @@
+# OSRM qabağında qoruyucu: yalnız düzgün X-OSRM-Key başlığı ilə gələn route/table sorğuları keçir.
+# ${PORT} və ${OSRM_KEY} start.sh-da envsubst ilə doldurulur.
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
+events { worker_connections 1024; }
+http {
+  access_log off;
+  client_body_temp_path /tmp/nginx_body;
+  proxy_temp_path /tmp/nginx_proxy;
+  fastcgi_temp_path /tmp/nginx_fastcgi;
+  uwsgi_temp_path /tmp/nginx_uwsgi;
+  scgi_temp_path /tmp/nginx_scgi;
+  keepalive_timeout 65;
+  upstream osrm { server 127.0.0.1:5000; keepalive 32; }
+  server {
+    listen ${PORT};
+    # Heroku sağlamlıq yoxlaması / monitorinq üçün (açarsız)
+    location = /health { return 200 "ok\n"; }
+    location ~ ^/(route|table)/v1/driving/ {
+      if ($http_x_osrm_key != "${OSRM_KEY}") { return 401; }
+      proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_read_timeout 10s;
+      proxy_pass http://osrm;
+    }
+    location / { return 404; }
+  }
+}

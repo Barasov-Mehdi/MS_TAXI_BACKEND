@@ -99,7 +99,9 @@ async function fetchMatrix(p, origins, pickup) {
   stats.requests += 1;
   const url = buildUrl(p, [pickup, ...origins], origins.length);
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs()) });
+    // OSRM nginx arxasındadırsa gizli açar (route.service ilə eyni qayda)
+    const headers = p === 'osrm' && process.env.OSRM_KEY ? { 'x-osrm-key': process.env.OSRM_KEY } : undefined;
+    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs()), headers });
     if (!res.ok) {
       onFailure(`HTTP ${res.status}`);
       return null;
