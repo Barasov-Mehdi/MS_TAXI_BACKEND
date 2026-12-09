@@ -411,36 +411,19 @@ router.get('/reports', async (req, res, next) => {
     if (ids) match.driverId = { $in: ids };
     const groupBy = ['day', 'driver', 'city'].includes(req.query.groupBy) ? req.query.groupBy : 'day';
 
-    const base = [
-      { $match: match },
-      ...(groupBy === 'city'
-        ? [
-            { $lookup: { from: 'drivers', localField: 'driverId', foreignField: '_id', as: 'd' } },
-            { $addFields: { cityId: { $arrayElemAt: ['$d.cityId', 0] } } },
-          ]
-        : []),
-    ];
-    const key =
-      groupBy === 'day'
-        ? { $dateToString: { format: '%Y-%m-%d', date: '$completedAt', timezone: '+04:00' } }
-        : groupBy === 'driver'
-          ? '$driverId'
-          : '$cityId';
-    const rows = await TripEarning.aggregate([
-      ...base,
-      {
-        $group: {
-          _id: key,
-          trips: { $sum: 1 },
-          gross: { $sum: '$grossMinor' },
-          commission: { $sum: '$commissionMinor' },
-          net: { $sum: '$netMinor' },
-          distance: { $sum: { $ifNull: ['$distanceMeters', 0] } },
-        },
-      },
-      { $sort: groupBy === 'day' ? { _id: 1 } : { gross: -1 } },
-      { $limit: 1000 },
-    ]);
+    // AUDIT PERF: bitmiş günlər DriverDailyStat xülasəsindən, bu gün / qismən günlər canlı TripEarning-dən
+    // (əvvəl hər sorğuda aralığın BÜTÜN qazanc qeydləri toplanırdı: 700k sifarişdə ~1–1.4 san, xətti artım).
+    const dailyStats = require('../services/dailyStats.service');
+    const range = { from: match.completedAt.$gte, to: match.completedAt.$lte, driverIds: ids || null };
+    let rows = await dailyStats.aggregate({ ...range, by: groupBy === 'day' ? 'day' : 'driver' });
+    if (groupBy === 'city') {
+      const drv = await Driver.find({ _id: { $in: rows.map((r) => r._id) } }).select('cityId').lean();
+      const cityOf = new Map(drv.map((d) => [String(d._id), d.cityId ? String(d.cityId) : null]));
+      rows = dailyStats.regroup(rows, (r) => cityOf.get(String(r._id)) || null);
+    }
+    rows = rows
+      .sort(groupBy === 'day' ? (x, y) => (x._id < y._id ? -1 : 1) : (x, y) => y.gross - x.gross)
+      .slice(0, 1000);
 
     let labels = new Map();
     if (groupBy === 'driver') {

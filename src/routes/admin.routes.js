@@ -133,18 +133,12 @@ router.get('/stats', async (req, res, next) => {
     ]);
     // Son 7 gün (qrafik üçün)
     const weekStart = new Date(today.getTime() - 6 * 86400000);
-    const week = await TripEarning.aggregate([
-      { $match: { ...earnScope, completedAt: { $gte: weekStart } } },
-      {
-        $group: {
-          _id: { $dateToString: { format: '%Y-%m-%d', date: '$completedAt', timezone: '+04:00' } },
-          trips: { $sum: 1 },
-          gross: { $sum: '$grossMinor' },
-          commission: { $sum: '$commissionMinor' },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
+    // AUDIT PERF: son 7 gün günlük xülasədən (bu gün canlı)
+    const weekIds = earnScope && earnScope.driverId && earnScope.driverId.$in ? earnScope.driverId.$in : null;
+    const dailyStats = require('../services/dailyStats.service');
+    const week = (await dailyStats.aggregate({ from: weekStart, to: new Date(), driverIds: weekIds, by: 'day' }))
+      .map(({ _id, trips, gross, commission }) => ({ _id, trips, gross, commission }))
+      .sort((x, y) => (x._id < y._id ? -1 : 1));
     ok(res, {
       drivers: { total: driversTotal, online: driversOnline, pending: driversPending, blocked: driversBlocked },
       orders: { today: ordersToday, completedToday, cancelledToday, activeNow },
@@ -209,7 +203,13 @@ router.get('/orders', async (req, res, next) => {
           Customer.find({ userId: { $in: uids } }).distinct('_id'),
           Driver.find({ userId: { $in: uids } }).distinct('_id'),
         ]);
-        and.push({ $or: [{ customerId: { $in: cust } }, { driverId: { $in: drv } }, { 'passenger.phone': rx }, { 'passenger.name': rx }] });
+        // AUDIT PERF: əvvəl $or-da indekssiz regex ('passenger.phone' / 'passenger.name') bütün sifarişləri skan
+        // edirdi (700k-da 400k sənəd; il ərzində 12M → 10+ san). İndi hər budaq indeksdən istifadə edir: sərnişin
+        // telefonu/adı yalnız "başqası üçün" sifarişləri saxlayan kiçik partial indekslərdə axtarılır.
+        const branches = [{ customerId: { $in: cust } }, { driverId: { $in: drv } }];
+        if (phone) branches.push({ 'passenger.forOther': true, 'passenger.phone': phone });
+        branches.push({ 'passenger.forOther': true, 'passenger.name': rx });
+        and.push({ $or: branches });
       }
     }
     if (req.query.customerId) q.customerId = views.oid(req.query.customerId);

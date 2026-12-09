@@ -20,6 +20,7 @@ module.exports = {
   Notification: require('./Notification'),
   AuditLog: require('./AuditLog'),
   TripEarning: require('./TripEarning'),
+  DriverDailyStat: require('./DriverDailyStat'),
   City: require('./City'),
   SupportThread: require('./SupportThread'),
   SupportMessage: require('./SupportMessage'),

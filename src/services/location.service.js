@@ -34,14 +34,29 @@ function parseCoordinates(payload) {
  * toqquşma). Yüzlərlə belə yazı Mongo bağlantı hovuzunu doldururdu, transaction-ın özü isə bağlantı gözləyirdi →
  * qarşılıqlı kilid, bütün sorğular 15 san timeout. Konum hər 8–15 san yenidən gəlir: gecikən yazını atmaq təhlükəsizdir.
  */
-const LOCATION_WRITE_MAX_MS = Number(process.env.LOCATION_WRITE_MAX_MS || 1000);
+const LOCATION_WRITE_MAX_MS = Number(process.env.LOCATION_WRITE_MAX_MS || 300);
+/**
+ * AUDIT PERF (pool izolyasiyası): eyni anda Mongo-ya gedən konum yazılarının sayı məhduddur. Yük testi (1 000 sürücü,
+ * 3 000 açıq tətbiq, 3 sifariş/s): transaction kilidlərini gözləyən konum yazıları 50 bağlantılıq hovuzu doldururdu,
+ * qəbul / səfəri bitir / yeni sifariş bağlantı gözləyirdi → P50 8.7 san, timeout-lar. Canlı konum Redis-dədir; Mongo
+ * yazısı yalnız ehtiyat nüsxədir: limit dolubsa yazı bu dəfə atlanır, növbəti konumda yenidən cəhd olunur.
+ */
+const LOCATION_WRITE_MAX_INFLIGHT = Math.max(1, Number(process.env.LOCATION_WRITE_MAX_INFLIGHT || 8));
+let inflightWrites = 0;
 let skippedWrites = 0;
+let busySkips = 0;
 let lastSkipLogAt = 0;
 function isWriteTimeout(e) {
   return !!e && (e.code === 50 || e.codeName === 'MaxTimeMSExpired' || e.code === 112 || e.codeName === 'WriteConflict');
 }
 /** Yazı vaxtında bitmədisə atılır (false qaytarır), digər xətalar ötürülür. */
-async function boundedWrite(query) {
+async function boundedWrite(query, { essential = false } = {}) {
+  // essential: itirilə bilməyən yazı (Redis-siz rejimdə odometr) — limitə tabe deyil
+  if (!essential && inflightWrites >= LOCATION_WRITE_MAX_INFLIGHT) {
+    busySkips += 1;
+    return false; // sorğu hələ göndərilməyib (mongoose query lazy-dir): bağlantı tutulmur
+  }
+  inflightWrites += 1;
   try {
     await (query && typeof query.maxTimeMS === 'function' ? query.maxTimeMS(LOCATION_WRITE_MAX_MS) : query);
     return true;
@@ -51,9 +66,11 @@ async function boundedWrite(query) {
     const now = Date.now();
     if (now - lastSkipLogAt > 60_000) {
       lastSkipLogAt = now;
-      console.warn(`[location] ${skippedWrites} konum yazısı ${LOCATION_WRITE_MAX_MS} ms-də bitmədiyi üçün atıldı (toqquşma)`);
+      console.warn(`[location] ${skippedWrites} konum yazısı ${LOCATION_WRITE_MAX_MS} ms-də bitmədiyi üçün atıldı (toqquşma); ${busySkips} yazı limit (${LOCATION_WRITE_MAX_INFLIGHT}) dolu olduğu üçün təxirə salındı`);
     }
     return false;
+  } finally {
+    inflightWrites -= 1;
   }
 }
 
@@ -163,7 +180,7 @@ async function updateDriverLocationMongo(driver, fix) {
   applyToDriverObject(driver, fix, now, fixAt);
   adminFeed.driverLocation(driver); // admin panelin canlı xəritəsi
   await afterDriverLocation(driver, fix, settings, prevCoords, (order, meters) =>
-    boundedWrite(Order.updateOne({ _id: order._id, status: 'TRIP_STARTED' }, { $inc: { tripMeters: meters } })));
+    boundedWrite(Order.updateOne({ _id: order._id, status: 'TRIP_STARTED' }, { $inc: { tripMeters: meters } }), { essential: true }));
   return driver;
 }
 
