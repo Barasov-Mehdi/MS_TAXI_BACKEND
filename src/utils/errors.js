@@ -21,8 +21,28 @@ function normalizeError(err) {
   if (typeof err.hasErrorLabel === 'function' && err.hasErrorLabel('TransientTransactionError')) {
     return new AppError('TEMPORARILY_UNAVAILABLE', 'Please retry', 503);
   }
+  if (isDbUnavailable(err)) return new AppError('TEMPORARILY_UNAVAILABLE', 'Please retry', 503);
   return err;
 }
+
+/**
+ * AUDIT FIX: Baza müvəqqəti əlçatmazdır (failover, şəbəkə, hovuz). Əvvəl bunlar 500 (və auth-da 401) qaytarırdı.
+ * 503 + TEMPORARILY_UNAVAILABLE: tətbiqlər bunu "yenidən cəhd et" kimi oxuyur, sessiyanı yeniləməyə çalışmır.
+ */
+const DB_UNAVAILABLE_NAMES = new Set([
+  'MongoNetworkError', 'MongoNetworkTimeoutError', 'MongoServerSelectionError', 'MongoNotConnectedError',
+  'MongoTopologyClosedError', 'MongoPoolClearedError', 'MongoWaitQueueTimeoutError', 'PoolClearedOnNetworkError',
+]);
+function isDbUnavailable(err) {
+  if (!err) return false;
+  if (DB_UNAVAILABLE_NAMES.has(err.name)) return true;
+  if (typeof err.hasErrorLabel === 'function' && (err.hasErrorLabel('RetryableWriteError') || err.hasErrorLabel('ResetPool'))) return true;
+  // mongoose: bağlantı yoxdur, əmr buferdə vaxtı keçdi
+  return /buffering timed out|Client must be connected|connection .* closed|not primary|NotWritablePrimary|InterruptedDueToReplStateChange/i.test(String(err.message || ''));
+}
+
+const JWT_ERROR_NAMES = new Set(['JsonWebTokenError', 'TokenExpiredError', 'NotBeforeError']);
+const isJwtError = (err) => !!err && JWT_ERROR_NAMES.has(err.name);
 
 function notFoundHandler(req, res, next) {
   next(new AppError('NOT_FOUND', `Route not found: ${req.method} ${req.path}`, 404));
@@ -59,4 +79,4 @@ function ok(res, data, meta = {}, status = 200) {
   return res.status(status).json({ success: true, data, error: null, meta });
 }
 
-module.exports = { AppError, errorHandler, notFoundHandler, ok };
+module.exports = { AppError, errorHandler, notFoundHandler, ok, isDbUnavailable, isJwtError };

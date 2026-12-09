@@ -43,8 +43,14 @@ async function attachRedisAdapter(io) {
     // eslint-disable-next-line global-require
     const { createClient } = require('redis');
     const tls = url.startsWith('rediss://') ? { tls: true, rejectUnauthorized: process.env.REDIS_TLS_INSECURE !== 'true' } : {};
-    const pub = createClient({ url, socket: tls });
-    const sub = pub.duplicate();
+    // AUDIT FIX: ClusterAdapter.broadcast() lokal socket-lərə çatdırmadan ƏVVƏL SPUBLISH-i await edir. node-redis
+    // bağlantı yoxdursa əmri "offline queue"-da Redis qayıdana qədər saxlayır → Redis dayananda HEÇ BİR real-time
+    // hadisə (təklif, status, sürücü mövqeyi) hətta eyni serverdəki socket-lərə də çatmırdı (test: 20 san Redis
+    // dayanması → təklif P99 20 san). disableOfflineQueue: publish dərhal xəta verir, adapter onu tutur və lokal
+    // çatdırma gecikmədən davam edir (digər instansiyalar dayanma müddətində hadisəni ala bilməz — qaçılmazdır).
+    // Abunə (sub) klientində offline queue saxlanılır: dayanma zamanı otağa qoşulan socket-in abunəsi itməsin.
+    const pub = createClient({ url, socket: tls, disableOfflineQueue: true });
+    const sub = pub.duplicate({ disableOfflineQueue: false });
     pub.on('error', (e) => console.error('[ws] redis pub', e && e.message));
     sub.on('error', (e) => console.error('[ws] redis sub', e && e.message));
     await Promise.all([pub.connect(), sub.connect()]);
@@ -79,7 +85,7 @@ function attachWebsocket(httpServer) {
     try {
       const token = socket.handshake.auth && socket.handshake.auth.token;
       if (!token) return next(new Error('UNAUTHORIZED'));
-      const payload = jwt.verify(token, config.jwt.accessSecret);
+      const payload = jwt.verify(token, require('../utils/jwtKeys').secretKey(config.jwt.accessSecret));
       const user = await User.findById(payload.sub);
       if (!user || !user.isActive) return next(new Error('UNAUTHORIZED'));
       // Bir hesab = bir cihaz: köhnə cihazın soketi qəbul edilmir (tətbiq SESSION_REPLACED görüb çıxış edir)
@@ -89,6 +95,10 @@ function attachWebsocket(httpServer) {
       socket.user = user;
       next();
     } catch (e) {
+      // DİQQƏT (audit): baza əlçatmaz olanda da UNAUTHORIZED saxlanılır. socket.io middleware rədd etdikdən sonra
+      // klient ÖZÜ yenidən qoşulmur; yayımlanmış tətbiqlər yalnız UNAUTHORIZED-da token yeniləyib connect() çağırır.
+      // Başqa kod qaytarılsa socket qısa DB kəsintisindən sonra "ölü" qalardı (sürücü tətbiqi 5 san REST polling-ə
+      // keçir). Növbəti tətbiq versiyası TEMPORARILY_UNAVAILABLE-ı backoff ilə emal edəndən sonra dəyişdirilə bilər.
       next(new Error('UNAUTHORIZED'));
     }
   });

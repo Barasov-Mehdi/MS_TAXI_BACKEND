@@ -712,16 +712,44 @@ router.get('/wallet-transactions', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+/**
+ * AUDIT FIX: balans məbləği yoxlanılmırdı — top-up mənfi (-3000), kəsr (10.555) və 10^15 qəbul edirdi.
+ * Regional admin mənfi "top-up" ilə yalnız baş admin üçün olan düzəlişi (adjustment) yan keçə bilərdi.
+ * Məbləğ tam ədəd olmalıdır və [min, WALLET_MAX_MINOR] aralığında. Idempotency açarı sürücüyə bağlanır
+ * (açar unikal indeksdə qlobaldır: eyni açar başqa sürücünün əməliyyatını qaytarmasın). Açar gəlməyibsə
+ * eyni məbləğli təkrar klik 10 saniyəlik pəncərədə bir dəfə yazılır.
+ */
+const WALLET_MAX_MINOR = Number(process.env.WALLET_MAX_MINOR || 10_000_00); // 10 000 AZN
+function walletAmount(raw, { allowNegative }) {
+  const n = typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : raw;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n === 0 || Math.abs(n) > WALLET_MAX_MINOR || (!allowNegative && n < 0)) {
+    throw new AppError(
+      'INVALID_AMOUNT',
+      allowNegative
+        ? `Məbləğ sıfırdan fərqli tam qəpik olmalıdır (|məbləğ| ≤ ${WALLET_MAX_MINOR / 100} AZN)`
+        : `Məbləğ müsbət tam qəpik olmalıdır (≤ ${WALLET_MAX_MINOR / 100} AZN)`,
+      400
+    );
+  }
+  return n;
+}
+function walletIdemKey(req, prefix, driverId, amountMinor) {
+  const h = req.headers['idempotency-key'];
+  if (h) return `${prefix}:${driverId}:${String(h).slice(0, 100)}`;
+  return `${prefix}:${driverId}:${req.user._id}:${amountMinor}:${Math.floor(Date.now() / 10_000)}`;
+}
+
 router.post('/drivers/:id/wallet/top-up', async (req, res, next) => {
   try {
     const driver = await loadDriverInScope(req, req.params.id);
+    const amountMinor = walletAmount(req.body.amountMinor, { allowNegative: false });
     const tx = await walletService.applyTransaction({
       driverId: driver._id,
       type: 'TOP_UP',
-      amountMinor: Number(req.body.amountMinor),
+      amountMinor,
       referenceType: 'ADMIN',
       referenceId: req.user._id,
-      idempotencyKey: req.headers['idempotency-key'] || `topup:${driver._id}:${Date.now()}`,
+      idempotencyKey: walletIdemKey(req, 'topup', driver._id, amountMinor),
       note: req.body.note,
       createdBy: req.user._id,
     });
@@ -734,13 +762,14 @@ router.post('/drivers/:id/wallet/top-up', async (req, res, next) => {
 router.post('/drivers/:id/wallet/adjustment', requireSuperAdmin, async (req, res, next) => {
   try {
     const driver = await loadDriverInScope(req, req.params.id);
+    const amountMinor = walletAmount(req.body.amountMinor, { allowNegative: true });
     const tx = await walletService.applyTransaction({
       driverId: driver._id,
       type: 'MANUAL_ADJUSTMENT',
-      amountMinor: Number(req.body.amountMinor),
+      amountMinor,
       referenceType: 'ADMIN',
       referenceId: req.user._id,
-      idempotencyKey: req.headers['idempotency-key'] || `adj:${driver._id}:${Date.now()}`,
+      idempotencyKey: walletIdemKey(req, 'adj', driver._id, amountMinor),
       note: req.body.note,
       createdBy: req.user._id,
     });

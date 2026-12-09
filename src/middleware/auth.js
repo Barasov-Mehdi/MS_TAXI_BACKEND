@@ -1,8 +1,9 @@
 const jwt = require('jsonwebtoken');
 const config = require('../config');
 const { User, Customer, Driver } = require('../models');
-const { AppError } = require('../utils/errors');
+const { AppError, isJwtError, isDbUnavailable } = require('../utils/errors');
 const { sessionMismatch, sessionMismatchError } = require('../utils/session');
+const { secretKey } = require('../utils/jwtKeys');
 
 /**
  * Native cihaz tokeni (scope=device) yalnız bu endpoint-lərdə qəbul olunur.
@@ -24,11 +25,11 @@ function deviceRouteAllowed(req) {
 
 function verifyToken(token) {
   try {
-    return { payload: jwt.verify(token, config.jwt.accessSecret), scope: 'access' };
+    return { payload: jwt.verify(token, secretKey(config.jwt.accessSecret)), scope: 'access' };
   } catch (e) {
     // Access token deyil: cihaz tokeni ola bilər (fərqli imza açarı)
     try {
-      const payload = jwt.verify(token, `${config.jwt.accessSecret}:device`);
+      const payload = jwt.verify(token, secretKey(`${config.jwt.accessSecret}:device`));
       if (payload && payload.scope === 'device' && payload.sid) return { payload, scope: 'device' };
     } catch (_) {}
     throw e;
@@ -115,6 +116,11 @@ async function authenticate(req, res, next) {
     next();
   } catch (e) {
     if (e instanceof AppError) return next(e);
+    // AUDIT FIX: əvvəl HƏR xəta (baza əlçatmazlığı da) 401 "Invalid token" qaytarırdı → DB failover zamanı bütün
+    // tətbiqlər hər sorğuda refresh edir, socket-lər yenidən qoşulurdu (bərpa anında "refresh storm").
+    // İndi yalnız JWT xətası 401; bazanın müvəqqəti əlçatmazlığı 503 TEMPORARILY_UNAVAILABLE.
+    if (isJwtError(e)) return next(new AppError('UNAUTHORIZED', 'Invalid token', 401));
+    if (isDbUnavailable(e)) return next(new AppError('TEMPORARILY_UNAVAILABLE', 'Please retry', 503));
     next(new AppError('UNAUTHORIZED', 'Invalid token', 401));
   }
 }

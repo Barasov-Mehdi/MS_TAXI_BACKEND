@@ -88,6 +88,8 @@ function ready() {
   return versionOk && Date.now() >= disabledUntil;
 }
 
+let failedSinceLog = 0;
+let lastFailLogAt = 0;
 /** Əmri vaxt limiti ilə icra edir. Xəta/gecikmə → null və 10 san Mongo rejimi. */
 async function run(args) {
   const c = client();
@@ -101,7 +103,14 @@ async function run(args) {
     ]);
   } catch (e) {
     disabledUntil = Date.now() + 10_000;
-    console.error('[live] Redis əmri alınmadı, 10 san Mongo rejimi:', args[0], e && e.message);
+    // AUDIT: insident zamanı hər əmr üçün log yazılırdı (Mongo 10 san dayananda ~8000 sətir) — 10 san-də bir xülasə
+    failedSinceLog += 1;
+    const now = Date.now();
+    if (now - lastFailLogAt >= 10_000) {
+      console.error(`[live] Redis əmri alınmadı (${failedSinceLog} əmr / son ${Math.round((now - (lastFailLogAt || now)) / 1000)} san), 10 san Mongo rejimi:`, args[0], e && e.message);
+      lastFailLogAt = now;
+      failedSinceLog = 0;
+    }
     throw e;
   } finally {
     clearTimeout(t);

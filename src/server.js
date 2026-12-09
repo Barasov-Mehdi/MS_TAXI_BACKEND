@@ -17,6 +17,7 @@ const { seedDefaults } = require('./services/settings.service');
 const { startDispatchLoop, stopDispatchLoop } = require('./queues/dispatchLoop');
 const leaderLock = require('./utils/leaderLock');
 const { makeStore } = require('./utils/rateLimitStore');
+const { secretKey } = require('./utils/jwtKeys');
 
 const app = express();
 // Heroku (and most reverse proxies) sets X-Forwarded-For. express-rate-limit
@@ -49,12 +50,12 @@ const globalKey = (req) => {
   const h = req.headers.authorization || '';
   if (h.startsWith('Bearer ')) {
     try {
-      const { sub } = jwt.verify(h.slice(7), config.jwt.accessSecret);
+      const { sub } = jwt.verify(h.slice(7), secretKey(config.jwt.accessSecret));
       if (sub) return `u:${sub}`;
     } catch (_) {
       try {
         // Native cihaz tokeni (ekran kilidli halda mövqe / qəbul)
-        const { sub } = jwt.verify(h.slice(7), `${config.jwt.accessSecret}:device`);
+        const { sub } = jwt.verify(h.slice(7), secretKey(`${config.jwt.accessSecret}:device`));
         if (sub) return `u:${sub}`;
       } catch (__) { /* IP-yə düş */ }
     }

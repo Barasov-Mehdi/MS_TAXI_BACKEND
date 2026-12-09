@@ -1022,7 +1022,13 @@ async function cancelOrder({ order, user, role, reason }) {
   session.startTransaction();
   let activated = null;
   try {
+    // AUDIT FIX (stale write): `order` route-da transaction-dan ƏVVƏL oxunub. Bu arada sürücü səfəri başlada
+    // bilər (DRIVER_ARRIVED → TRIP_STARTED). Əvvəl save() yalnız _id ilə yazırdı və başlamış səfəri
+    // CUSTOMER_CANCELLED edirdi (sərnişin pulsuz gedirdi, komissiya yazılmırdı). İndi yazı ŞƏRTLİDİR:
+    // status və versiya oxunduğu kimi qalıbsa keçir; yoxsa DocumentNotFoundError → 409 ORDER_STATE_CHANGED.
+    // Paralel (hələ commit olunmamış) dəyişiklik isə WriteConflict ilə transaction-ı dayandırır.
     const from = order.status;
+    order.$where = { status: from, version: order.version };
     order.status = to;
     order.cancelledAt = new Date();
     order.cancelReason = reason;
@@ -1063,7 +1069,11 @@ async function cancelOrder({ order, user, role, reason }) {
     if (order.driverId) leaveOrderRoom(order.driverId, order._id);
     return order;
   } catch (e) {
-    await session.abortTransaction();
+    try { await session.abortTransaction(); } catch (_) { /* artıq dayandırılıb */ }
+    // Paralel status dəyişikliyi (məs. sürücü eyni anda "Başlat"): 5xx əvəzinə aydın 409
+    if (isTransientTxnError(e) || (e && e.name === 'DocumentNotFoundError')) {
+      throw new AppError('ORDER_STATE_CHANGED', 'Order state changed, please refresh', 409);
+    }
     throw e;
   } finally {
     session.endSession();

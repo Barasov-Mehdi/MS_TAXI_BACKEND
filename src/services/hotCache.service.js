@@ -140,7 +140,10 @@ async function orderForLocation(orderId) {
 
 /** Dəyişiklik axını üçün filtr: yalnız izlənən sahələr dəyişəndə hadisə gəlir (konum yazıları gəlmir). */
 function watchPipeline(fields) {
-  const or = [{ operationType: { $in: ['replace', 'delete', 'insert'] } }];
+  // AUDIT PERF: 'insert' çıxarıldı. Keş yalnız MÖVCUD sənədləri saxlayır (null keşlənmir), yeni sənədin
+  // girişi heç nəyi invalidasiya etmir; amma hər yeni sifariş BÜTÜN instansiyalara hadisə kimi gedirdi və
+  // kütləvi yazıda (import / miqrasiya / arxiv bərpası) API-ni boğurdu (test: 100k insert → P95 2.95 san).
+  const or = [{ operationType: { $in: ['replace', 'delete'] } }];
   fields.forEach((f) => {
     or.push({ [`updateDescription.updatedFields.${f}`]: { $exists: true } });
   });
