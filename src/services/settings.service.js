@@ -128,6 +128,10 @@ const DEFAULTS = {
   maintenanceEnabled: false,
   maintenanceMessage: '',
   maintenanceUntil: null,
+
+  // ---- Xəritə mənbəyi (services/map.service.js): PUT /admin/map ----
+  // 'mapbox' → tətbiqlər Mapbox xəritəsi; 'maplibre' → öz serverimiz (baras-osrm, MAP_SERVER_URL). Pulsuz.
+  mapProvider: 'mapbox',
 };
 
 let cache = null;

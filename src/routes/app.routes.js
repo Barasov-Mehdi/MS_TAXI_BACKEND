@@ -4,6 +4,7 @@ const appVersion = require('../services/appVersion.service');
 const newsImages = require('../services/newsImage.service');
 const avatarImages = require('../services/avatar.service');
 const maintenance = require('../services/maintenance.service');
+const mapService = require('../services/map.service');
 const Joi = require('joi');
 const rateLimit = require('express-rate-limit');
 const customerAccount = require('../services/customerAccount.service');
@@ -77,12 +78,15 @@ router.get('/version', async (req, res, next) => {
 
 /**
  * Sistemin vəziyyəti (giriş tələb etmir): tətbiq açılanda və texniki işlər pəncərəsində "Yenidən yoxla" ilə.
- *   GET /app/status → { maintenance: { enabled, message, until } }
+ *   GET /app/status → { maintenance: { enabled, message, until }, map: { provider, styles } }
+ *   map.provider: 'mapbox' | 'maplibre'; maplibre olanda styles = { day, night } stil ünvanları.
  */
 router.get('/status', async (req, res, next) => {
   try {
     res.set('Cache-Control', 'no-store');
-    ok(res, { maintenance: await maintenance.getStatus(), serverTime: new Date().toISOString() });
+    // Xəritə ayarı oxunmasa belə status qaytarılır (texniki işlər pəncərəsi xəritədən asılı olmasın)
+    const map = await mapService.getStatus().catch(() => ({ provider: 'mapbox', styles: null }));
+    ok(res, { maintenance: await maintenance.getStatus(), map, serverTime: new Date().toISOString() });
   } catch (e) { next(e); }
 });
 

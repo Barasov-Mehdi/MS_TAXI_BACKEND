@@ -16,6 +16,7 @@ const supportService = require('../services/support.service');
 const customerSupportService = require('../services/customerSupport.service');
 const newsService = require('../services/news.service');
 const appVersion = require('../services/appVersion.service');
+const mapService = require('../services/map.service');
 const cityService = require('../services/city.service');
 const { publicUser } = require('../services/auth.service');
 const { normalizePhone } = require('../utils/validators');
@@ -1155,6 +1156,11 @@ router.get('/settings', requireSuperAdmin, async (req, res) => {
 router.patch('/settings', requireSuperAdmin, async (req, res, next) => {
   try {
     for (const [k, v] of Object.entries(req.body)) {
+      // Xəritə mənbəyi yalnız yoxlama ilə dəyişir (server hazır deyilsə 409) — PUT /admin/map ilə eyni yol
+      if (k === 'mapProvider') {
+        await mapService.setProvider(v);
+        continue;
+      }
       await setSetting(k, v);
     }
     await audit(req, 'SETTINGS_UPDATE', 'SystemSetting', null, null, req.body);
@@ -1382,6 +1388,31 @@ router.put(
       const before = await maintenance.getStatus();
       const r = await maintenance.setStatus(req.body);
       await audit(req, r.enabled ? 'MAINTENANCE_ON' : 'MAINTENANCE_OFF', 'SystemSetting', null, before, r);
+      ok(res, r);
+    } catch (e) { next(e); }
+  }
+);
+
+// =============================================================== Xəritə mənbəyi (Mapbox ↔ öz serverimiz)
+// GET /admin/map?check=1 → { provider, selected, styles, serverUrl, serverStyles, check? }  — bütün adminlər
+// PUT /admin/map { provider: 'mapbox' | 'maplibre' }                                      — yalnız baş admin
+//   'maplibre' yalnız xəritə serveri cavab verirsə yandırılır (əks halda 409 MAP_SERVER_UNAVAILABLE + səbəb).
+//   Tətbiqlər yeni mənbəni növbəti açılışda istifadə edir; MapLibre yüklənməsə özləri Mapbox-a keçir.
+router.get('/map', async (req, res, next) => {
+  try {
+    ok(res, await mapService.getAdminStatus({ check: req.query.check === '1' || req.query.check === 'true' }));
+  } catch (e) { next(e); }
+});
+
+router.put(
+  '/map',
+  requireSuperAdmin,
+  validated(Joi.object({ provider: Joi.string().valid(...mapService.PROVIDERS).required() })),
+  async (req, res, next) => {
+    try {
+      const before = await mapService.getStatus();
+      const r = await mapService.setProvider(req.body.provider);
+      await audit(req, 'MAP_PROVIDER_UPDATE', 'SystemSetting', null, before, r);
       ok(res, r);
     } catch (e) { next(e); }
   }
