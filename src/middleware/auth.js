@@ -1,9 +1,8 @@
-const jwt = require('jsonwebtoken');
 const config = require('../config');
 const { User, Customer, Driver } = require('../models');
 const { AppError, isJwtError, isDbUnavailable } = require('../utils/errors');
 const { sessionMismatch, sessionMismatchError } = require('../utils/session');
-const { secretKey } = require('../utils/jwtKeys');
+const { verifyAccess } = require('../utils/jwtKeys');
 
 /**
  * Native cihaz tokeni (scope=device) yalnız bu endpoint-lərdə qəbul olunur.
@@ -25,11 +24,11 @@ function deviceRouteAllowed(req) {
 
 function verifyToken(token) {
   try {
-    return { payload: jwt.verify(token, secretKey(config.jwt.accessSecret)), scope: 'access' };
+    return { payload: verifyAccess(token), scope: 'access' };
   } catch (e) {
     // Access token deyil: cihaz tokeni ola bilər (fərqli imza açarı)
     try {
-      const payload = jwt.verify(token, secretKey(`${config.jwt.accessSecret}:device`));
+      const payload = verifyAccess(token, ':device');
       if (payload && payload.scope === 'device' && payload.sid) return { payload, scope: 'device' };
     } catch (_) {}
     throw e;

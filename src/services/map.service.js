@@ -36,12 +36,26 @@ function normProvider(v) {
   return PROVIDERS.includes(v) ? v : 'mapbox';
 }
 
+/**
+ * Avtomatik ehtiyat keçid (failover): admin MapLibre seçib, amma xəritə serveri ardıcıl yoxlamalarda cavab vermir →
+ * tətbiqlərə müvəqqəti 'mapbox' göndərilir. Server bərpa olunanda avtomatik yenidən 'maplibre'.
+ * Adminin seçimi (mapProvider) DƏYİŞMİR; yalnız `mapServerDown` bayrağı qoyulur/silinir (lider instansiya yazır,
+ * bütün instansiyalar getSettings keşi ilə ≤5 san-də görür). MAP_AUTO_FAILOVER=false → söndürülür.
+ */
+function autoFailoverEnabled() {
+  return String(process.env.MAP_AUTO_FAILOVER || 'true').toLowerCase() !== 'false';
+}
+
+function serverMarkedDown(st) {
+  return autoFailoverEnabled() && !!(st && st.mapServerDown && st.mapServerDown.down);
+}
+
 /** Tətbiqlərə gedən vəziyyət. */
 async function getStatus() {
   const st = await getSettings();
   const wanted = normProvider(st.mapProvider);
   const styles = styleUrls();
-  const provider = wanted === 'maplibre' && styles ? 'maplibre' : 'mapbox';
+  const provider = wanted === 'maplibre' && styles && !serverMarkedDown(st) ? 'maplibre' : 'mapbox';
   return { provider, styles: provider === 'maplibre' ? styles : null };
 }
 
@@ -109,9 +123,81 @@ async function setProvider(provider) {
     }
   }
   await setSetting('mapProvider', provider);
+  // Server indicə yoxlanıldı və sağlamdır: köhnə "server düşüb" bayrağı qalmasın
+  if (provider === 'maplibre') {
+    await setSetting('mapServerDown', null);
+    health.fails = 0;
+    health.oks = 0;
+  }
   const status = await getStatus();
   broadcast(status);
   return status;
+}
+
+// ------------------------------------------------------------------ Sağlamlıq monitoru (yalnız lider)
+const HEALTH_INTERVAL_MS = Number(process.env.MAP_HEALTH_INTERVAL_MS || 30_000);
+// Ardıcıl neçə uğursuz yoxlamadan sonra Mapbox-a keçilir (1 təsadüfi xəta keçid etdirməsin)
+const FAIL_THRESHOLD = Math.max(1, Number(process.env.MAP_HEALTH_FAIL_THRESHOLD || 2));
+// Ardıcıl neçə uğurlu yoxlamadan sonra MapLibre-yə qayıdılır (titrəyən server tez-tez keçid etdirməsin)
+const RECOVER_THRESHOLD = Math.max(1, Number(process.env.MAP_HEALTH_RECOVER_THRESHOLD || 3));
+
+const health = { fails: 0, oks: 0, running: false, lastCheckAt: null, lastResult: null };
+let healthTimer = null;
+
+/** Bir yoxlama addımı. Qaytarır: 'down' | 'recovered' | null (dəyişiklik yoxdur). */
+async function healthTick() {
+  if (health.running) return null;
+  health.running = true;
+  try {
+    const st = await getSettings();
+    if (normProvider(st.mapProvider) !== 'maplibre' || !serverUrl() || !autoFailoverEnabled()) {
+      health.fails = 0;
+      health.oks = 0;
+      return null;
+    }
+    const r = await checkServer();
+    health.lastCheckAt = new Date().toISOString();
+    health.lastResult = r;
+    const isDown = !!(st.mapServerDown && st.mapServerDown.down);
+    if (r.ok) {
+      health.fails = 0;
+      health.oks += 1;
+      if (isDown && health.oks >= RECOVER_THRESHOLD) {
+        await setSetting('mapServerDown', null);
+        console.warn('[map] xəritə serveri bərpa olundu: tətbiqlər yenidən MapLibre istifadə edəcək');
+        broadcast(await getStatus());
+        return 'recovered';
+      }
+    } else {
+      health.oks = 0;
+      health.fails += 1;
+      if (!isDown && health.fails >= FAIL_THRESHOLD) {
+        await setSetting('mapServerDown', { down: true, since: new Date().toISOString(), reason: String(r.reason || '').slice(0, 300) });
+        console.error(`[map] xəritə serveri cavab vermir (${r.reason}): tətbiqlər müvəqqəti Mapbox-a keçirilir`);
+        broadcast(await getStatus());
+        return 'down';
+      }
+    }
+    return null;
+  } catch (e) {
+    console.error('[map] sağlamlıq yoxlaması xətası', e && e.message);
+    return null;
+  } finally {
+    health.running = false;
+  }
+}
+
+function startHealthMonitor({ isLeader = () => true, intervalMs = HEALTH_INTERVAL_MS } = {}) {
+  if (healthTimer || !(intervalMs > 0)) return;
+  healthTimer = setInterval(() => {
+    if (isLeader()) healthTick();
+  }, intervalMs);
+  healthTimer.unref();
+}
+
+function stopHealthMonitor() {
+  if (healthTimer) clearInterval(healthTimer);
+  healthTimer = null;
 }
 
 /** Admin panel üçün geniş məlumat. */
@@ -122,8 +208,19 @@ async function getAdminStatus({ check = false } = {}) {
     selected: normProvider(st.mapProvider),
     serverUrl: serverUrl() || null,
     serverStyles: styleUrls(),
+    autoFailover: autoFailoverEnabled(),
+    serverDown: st.mapServerDown && st.mapServerDown.down ? st.mapServerDown : null,
     ...(check ? { check: await checkServer() } : {}),
   };
 }
 
-module.exports = { PROVIDERS, getStatus, getAdminStatus, setProvider, checkServer, serverUrl };
+function _resetHealth() {
+  health.fails = 0;
+  health.oks = 0;
+  health.running = false;
+}
+
+module.exports = {
+  PROVIDERS, getStatus, getAdminStatus, setProvider, checkServer, serverUrl,
+  healthTick, startHealthMonitor, stopHealthMonitor, _resetHealth,
+};

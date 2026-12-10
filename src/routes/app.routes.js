@@ -33,7 +33,6 @@ function body(schema) {
     return next();
   };
 }
-const jwt = require('jsonwebtoken');
 const config = require('../config');
 
 /**
@@ -44,7 +43,7 @@ async function rememberCaller(req, app, platform) {
   try {
     const h = req.headers.authorization || '';
     if (!h.startsWith('Bearer ')) return;
-    const p = jwt.verify(h.slice(7), config.jwt.accessSecret);
+    const p = require('../utils/jwtKeys').verifyAccess(h.slice(7));
     const { Customer, Driver } = require('../models');
     const v = { versionCode: req.query.versionCode, versionName: req.query.versionName, platform };
     if (app === 'customer' && p.role === 'CUSTOMER') {

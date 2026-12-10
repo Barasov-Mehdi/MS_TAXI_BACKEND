@@ -37,6 +37,8 @@ async function migrateLegacyVehicleTypes() {
 const DEFAULT_SPEED_KMH = 30;
 // Marşrut məlum deyilsə: düz xətt × 1.3 (şəhər/kənd yolları üçün orta əyrilik)
 const STRAIGHT_LINE_FACTOR = 1.3;
+// Şəhər + magistral üçün orta sürətin real yuxarı həddi (müddət yoxlaması)
+const MAX_PLAUSIBLE_SPEED_KMH = 100;
 
 /**
  * Nəqliyyat sinfi üçün aktiv tarif. Həmin sinif üçün qayda yoxdursa 'basic',
@@ -69,7 +71,10 @@ function resolveTripMetrics({ points, distanceMeters, durationMin }) {
   const finalDistance = okDistance ? Math.round(d) : Math.round(straight * STRAIGHT_LINE_FACTOR);
 
   const t = Number(durationMin);
-  const okDuration = Number.isFinite(t) && t > 0 && t <= 600;
+  // AUDIT: aşağı hədd yox idi → OSRM əlçatmaz olanda dəyişdirilmiş tətbiq 0.1 dəq göndərib dəqiqə haqqını sıfırlaya bilərdi.
+  // Məsafəni MAX_PLAUSIBLE_SPEED_KMH-dan sürətli qət etmək mümkün deyil: belə müddət qəbul olunmur, təxmin götürülür.
+  const minPlausibleMin = (finalDistance / 1000 / MAX_PLAUSIBLE_SPEED_KMH) * 60;
+  const okDuration = Number.isFinite(t) && t > 0 && t <= 600 && t >= minPlausibleMin;
   const finalDuration = okDuration ? t : (finalDistance / 1000 / DEFAULT_SPEED_KMH) * 60;
   return { distanceMeters: finalDistance, durationMin: Math.round(finalDuration * 10) / 10, source: okDistance ? 'client' : 'estimate' };
 }

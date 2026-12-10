@@ -9,7 +9,6 @@ const compression = require('compression');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
 const mongoose = require('mongoose');
-const jwt = require('jsonwebtoken');
 const config = require('./config');
 const { errorHandler, notFoundHandler } = require('./utils/errors');
 const { attachWebsocket } = require('./websocket');
@@ -17,7 +16,7 @@ const { seedDefaults } = require('./services/settings.service');
 const { startDispatchLoop, stopDispatchLoop } = require('./queues/dispatchLoop');
 const leaderLock = require('./utils/leaderLock');
 const { makeStore } = require('./utils/rateLimitStore');
-const { secretKey } = require('./utils/jwtKeys');
+const { verifyAccess } = require('./utils/jwtKeys');
 
 const app = express();
 // Heroku (and most reverse proxies) sets X-Forwarded-For. express-rate-limit
@@ -50,12 +49,12 @@ const globalKey = (req) => {
   const h = req.headers.authorization || '';
   if (h.startsWith('Bearer ')) {
     try {
-      const { sub } = jwt.verify(h.slice(7), secretKey(config.jwt.accessSecret));
+      const { sub } = verifyAccess(h.slice(7));
       if (sub) return `u:${sub}`;
     } catch (_) {
       try {
         // Native cihaz tokeni (ekran kilidli halda mövqe / qəbul)
-        const { sub } = jwt.verify(h.slice(7), secretKey(`${config.jwt.accessSecret}:device`));
+        const { sub } = verifyAccess(h.slice(7), ':device');
         if (sub) return `u:${sub}`;
       } catch (__) { /* IP-yə düş */ }
     }
@@ -151,6 +150,8 @@ async function start() {
   require('./services/intercity/intercity.service').startScheduler(undefined, { isLeader });
   // Redis-dəki canlı konum: uzun müddət konum göndərməyən sürücülər axtarışdan çıxarılır (yalnız liderdə)
   require('./services/liveLocation.service').startCleanup({ isLeader });
+  // MapLibre xəritə serveri düşəndə tətbiqlər avtomatik Mapbox-a, bərpa olunanda geri (yalnız liderdə yoxlanılır)
+  require('./services/map.service').startHealthMonitor({ isLeader });
 }
 
 let shuttingDown = false;
@@ -177,6 +178,7 @@ async function shutdown(signal) {
     require('./services/intercity/intercity.service').stopScheduler();
     await require('./services/archive.service').close();
     require('./services/liveLocation.service').stopCleanup();
+    require('./services/map.service').stopHealthMonitor();
     require('./services/hotCache.service').stop();
     await require('./utils/instances').stop();
     if (io) await new Promise((resolve) => io.close(resolve));

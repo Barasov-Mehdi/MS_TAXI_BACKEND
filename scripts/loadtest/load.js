@@ -1,43 +1,83 @@
-// Baras taxi backend yük testi: real sürücü/müşteri davranışını təqlid edir.
+// Baras taxi backend yük testi (v2): real sürücü/müştəri davranışını təqlid edir.
 //
-// Sürücü: socket bağlantısı, konum (məşğul ~8 s, boş ~15 s), new_order → qəbul → çatdım → başla → bitir.
-// Müştəri (tətbiqi açıq): socket bağlantısı, hər 8 s "subscribe_nearby".
-// Sifariş: saniyədə ORDER_RATE sifariş REST ilə yaradılır.
+// Sürücü: socket, konum (məşğul ~8 s, boş ~15 s), REST ehtiyat sinxronizasiyası, new_order → qəbul / RƏDD / CAVABSIZ,
+//         qəbul → yola çıxır (PICKUP_S) → çatdım → başla → səfər (TRIP_S) → bitir.
+// Açıq müştəri tətbiqi: socket, hər ~8 s "subscribe_nearby", vaxtaşırı müştəri konumu.
+// Sifariş verən müştəri: qiymət sorğusu (quote) → sifariş → aktiv sifariş yoxlaması → canlı izləmə;
+//         CANCEL_PCT% hallarda axtarış zamanı ləğv edir.
+// Ölçmə: hər hadisə üçün p50/p95/p99, xəta kodları, sifariş tamamlanma faizi, hər TIMELINE_S saniyədə zaman xətti
+//         (uzun 30–60 dəq testlərdə sabitliyi / yaddaş sızmasını görmək üçün), istəyə bağlı Redis/Mongo metrikaları.
 //
-// Env: API, ACCESS_SECRET, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE (sifariş/s), DURATION (s), TRIP_S, RAMP_S
+// Env: API, ACCESS_SECRET, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S, PICKUP_S, RAMP_S, LABEL,
+//      REJECT_PCT (15), IGNORE_PCT (10), CANCEL_PCT (5), SYNC_MODE (new|old), TIMELINE_S (10),
+//      MONITOR_REDIS_URL, MONITOR_MONGODB_URI (staging metrikaları), LOADTEST_TARGET=staging (lokal olmayan ünvan üçün MƏCBURİ)
 const path = require('path');
 const fs = require('fs');
 const { io } = require('socket.io-client');
 const jwt = require('jsonwebtoken');
 
-// Bir neçə server: API=http://host1,http://host2 → sürücülər və müştərilər növbə ilə bölünür (müştəri sürücüdən
-// fərqli serverə düşür: serverlər arası soket mesajlaşması da yoxlanılır)
 const APIS = (process.env.API || 'http://127.0.0.1:3000').split(',').map((x) => x.trim()).filter(Boolean);
 const API = APIS[0];
+
+// ---------- TƏHLÜKƏSİZLİK: production-a təsadüfən yük göndərilməsin ----------
+const isLocal = (u) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(u);
+if (!APIS.every(isLocal) && process.env.LOADTEST_TARGET !== 'staging') {
+  console.error('[loadtest] Lokal olmayan ünvan. Bu STAGING-dirsə LOADTEST_TARGET=staging təyin edin. Production-a yük göndərməyin!');
+  process.exit(1);
+}
+if (/prod/i.test(APIS.join(',')) && process.env.LOADTEST_I_KNOW_THIS_IS_NOT_PROD !== 'true') {
+  console.error('[loadtest] Ünvanda "prod" var. Dayandırıldı.');
+  process.exit(1);
+}
+
 const SECRET = process.env.ACCESS_SECRET;
+if (!SECRET) { console.error('[loadtest] ACCESS_SECRET yoxdur'); process.exit(1); }
 const DRIVERS = Number(process.env.DRIVERS || 500);
 const OPEN_CUSTOMERS = Number(process.env.OPEN_CUSTOMERS || 2000);
 const ORDER_RATE = Number(process.env.ORDER_RATE || 1);
 const DURATION = Number(process.env.DURATION || 120);
 const TRIP_S = Number(process.env.TRIP_S || 20);
+const PICKUP_S = Number(process.env.PICKUP_S || 3);
 const RAMP_S = Number(process.env.RAMP_S || 20);
 const LABEL = process.env.LABEL || 'run';
-const SYNC_MODE = process.env.SYNC_MODE || 'new'; // old: köhnə sürücü tətbiqi (hər 5 san REST)
+const SYNC_MODE = process.env.SYNC_MODE || 'new';
+const REJECT_PCT = Number(process.env.REJECT_PCT ?? 15);
+const IGNORE_PCT = Number(process.env.IGNORE_PCT ?? 10);
+const CANCEL_PCT = Number(process.env.CANCEL_PCT ?? 5);
+const TIMELINE_S = Number(process.env.TIMELINE_S || 10);
+const RESULTS_DIR = path.join(__dirname, 'results');
 
 const acc = JSON.parse(fs.readFileSync(path.join(__dirname, 'accounts.json'), 'utf8'));
+if (acc.drivers.length < DRIVERS) { console.error(`[loadtest] accounts.json-da ${acc.drivers.length} sürücü var, ${DRIVERS} lazımdır (npm run loadtest:seed -- <sürücü> <müştəri>)`); process.exit(1); }
+const orderCustomersNeeded = Math.ceil(ORDER_RATE * (TRIP_S + PICKUP_S + 260)) + 50;
+if (acc.customers.length < OPEN_CUSTOMERS + orderCustomersNeeded) {
+  console.error(`[loadtest] accounts.json-da ${acc.customers.length} müştəri var, ~${OPEN_CUSTOMERS + orderCustomersNeeded} lazımdır`);
+  process.exit(1);
+}
 const CENTER = { lat: 40.4093, lng: 49.8671 };
 const rnd = (r) => (Math.random() - 0.5) * 2 * r;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const tok = (sub, role, sid) => jwt.sign(sid ? { sub, role, sid } : { sub, role }, SECRET, { expiresIn: '2h' });
+const tok = (sub, role, sid) => jwt.sign(sid ? { sub, role, sid } : { sub, role }, SECRET, { expiresIn: '6h' });
 
-// ---------- metrikalar ----------
-const lat = {}; // ad -> [ms]
-const errs = {}; // ad:kod -> say
-const counters = { custSawDriverLocation: 0, custSawStatus: 0, ordersCreated: 0, offers: 0, accepted: 0, completed: 0, orderCreateFail: 0, noCustomer: 0, sockErr: 0, disconnects: 0 };
-const rec = (name, ms) => (lat[name] || (lat[name] = [])).push(ms);
-const err = (name, code) => { const k = `${name}:${code}`; errs[k] = (errs[k] || 0) + 1; };
+// ---------- metrikalar (yaddaş məhdud: rezervuar seçməsi) ----------
+const RESERVOIR = 200_000;
+const lat = {}; // ad -> { n, arr }
+const errs = {};
+const counters = {
+  custSawDriverLocation: 0, custSawStatus: 0, quotes: 0, quoteFail: 0, ordersCreated: 0, offers: 0, accepted: 0,
+  rejected: 0, ignored: 0, cancelledByCustomer: 0, completed: 0, orderCreateFail: 0, noCustomer: 0, sockErr: 0, disconnects: 0,
+};
+let window = { reqs: 0, errors: 0, completed: 0, created: 0 };
+const rec = (name, ms) => {
+  const m = lat[name] || (lat[name] = { n: 0, arr: [] });
+  m.n += 1;
+  if (m.arr.length < RESERVOIR) m.arr.push(ms);
+  else { const j = Math.floor(Math.random() * m.n); if (j < RESERVOIR) m.arr[j] = ms; }
+  window.reqs += 1;
+};
+const err = (name, code) => { const k = `${name}:${code}`; errs[k] = (errs[k] || 0) + 1; window.errors += 1; };
 const orderCreatedAt = new Map();
-const offerSeenAt = new Map(); // təklif POST cavabından əvvəl gələ bilər
+const offerSeenAt = new Map();
 
 async function api(name, method, url, token, body, base = API) {
   const t = performance.now();
@@ -60,8 +100,10 @@ async function api(name, method, url, token, body, base = API) {
 }
 
 function connect(token, base = API) {
-  return io(base, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 2000, timeout: 20000 });
+  return io(base, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 2000, reconnectionDelayMax: 10000, timeout: 20000 });
 }
+
+let stopping = false;
 
 // ---------- sürücülər ----------
 class SimDriver {
@@ -70,42 +112,32 @@ class SimDriver {
     this.lat = CENTER.lat + rnd(0.06);
     this.lng = CENTER.lng + rnd(0.08);
     this.busy = false;
-    this.i = i;
     this.base = APIS[i % APIS.length];
   }
   start() {
     this.s = connect(this.token, this.base);
     this.s.on('connect_error', () => counters.sockErr++);
-    this.s.on('disconnect', (r) => { if (!stopping) counters.disconnects++; });
+    this.s.on('disconnect', () => { if (!stopping) counters.disconnects++; });
     this.s.on('new_order', (p) => this.onOffer(p));
-    const loop = async () => {
+    this.s.on('connect', () => this.sendLocation());
+    (async () => {
       while (!stopping) {
         await sleep((this.busy ? 8000 : 15000) * (0.8 + Math.random() * 0.4));
         if (stopping) break;
         this.sendLocation();
       }
-    };
-    this.s.on('connect', () => this.sendLocation());
-    loop();
+    })();
     this.syncLoop();
   }
-  // Tətbiqin REST ehtiyat sinxronizasiyası (DriverContext): SYNC_MODE=old → köhnə versiyalar (hər 5 san /me +
-  // /offers/current), standart → yeni versiya (soket bağlıdırsa /offers/current 15 san, /me 60 san).
   async syncLoop() {
     let lastMe = 0;
     let lastOffer = 0;
     await sleep(Math.random() * 5000);
     while (!stopping) {
       const now = Date.now();
-      const live = this.s.connected && SYNC_MODE !== 'old';
-      if (!live || now - lastMe >= 60000) {
-        lastMe = now;
-        await api('GET /drivers/me', 'GET', '/drivers/me', this.token, null, this.base);
-      }
-      if (!live || now - lastOffer >= 15000) {
-        lastOffer = now;
-        await api('GET /drivers/offers/current', 'GET', '/drivers/offers/current', this.token, null, this.base);
-      }
+      const liveSock = this.s.connected && SYNC_MODE !== 'old';
+      if (!liveSock || now - lastMe >= 60000) { lastMe = now; await api('GET /drivers/me', 'GET', '/drivers/me', this.token, null, this.base); }
+      if (!liveSock || now - lastOffer >= 15000) { lastOffer = now; await api('GET /drivers/offers/current', 'GET', '/drivers/offers/current', this.token, null, this.base); }
       await sleep(5000);
     }
   }
@@ -124,119 +156,187 @@ class SimDriver {
     if (c0) rec('sifariş → sürücüyə təklif', performance.now() - c0);
     else offerSeenAt.set(id, performance.now());
     if (this.busy) return;
+    const roll = Math.random() * 100;
+    if (roll < IGNORE_PCT) { counters.ignored++; return; } // təklif vaxtı bitir → dispatch növbəti sürücüyə
+    if (roll < IGNORE_PCT + REJECT_PCT) {
+      await sleep(1000 + Math.random() * 3000);
+      const r = await api('POST /drivers/orders/:id/reject', 'POST', `/drivers/orders/${id}/reject`, this.token, {}, this.base);
+      if (r.ok) counters.rejected++;
+      return;
+    }
     this.busy = true;
-    await sleep(1000 + Math.random() * 1500);
-    const a = await api('POST /drivers/orders/:id/accept', 'POST', `/drivers/orders/${id}/accept`, this.token, {}, this.base);
-    if (!a.ok) { this.busy = false; return; }
-    counters.accepted++;
-    if (c0) rec('sifariş → qəbul', performance.now() - c0);
-    await sleep(3000);
-    await api('POST /drivers/orders/:id/arrive', 'POST', `/drivers/orders/${id}/arrive`, this.token, {}, this.base);
-    await sleep(2000);
-    await api('POST /drivers/orders/:id/start', 'POST', `/drivers/orders/${id}/start`, this.token, {}, this.base);
-    await sleep(TRIP_S * 1000);
-    const c = await api('POST /drivers/orders/:id/complete', 'POST', `/drivers/orders/${id}/complete`, this.token, {}, this.base);
-    if (c.ok) counters.completed++;
-    orderCreatedAt.delete(id);
-    this.busy = false;
+    try {
+      await sleep(1000 + Math.random() * 1500);
+      const a = await api('POST /drivers/orders/:id/accept', 'POST', `/drivers/orders/${id}/accept`, this.token, {}, this.base);
+      if (!a.ok) return;
+      counters.accepted++;
+      if (c0) rec('sifariş → qəbul', performance.now() - c0);
+      await sleep(PICKUP_S * 1000);
+      const ar = await api('POST /drivers/orders/:id/arrive', 'POST', `/drivers/orders/${id}/arrive`, this.token, {}, this.base);
+      if (!ar.ok) return; // müştəri ləğv edib
+      await sleep(2000);
+      const st = await api('POST /drivers/orders/:id/start', 'POST', `/drivers/orders/${id}/start`, this.token, {}, this.base);
+      if (!st.ok) return;
+      await sleep(TRIP_S * 1000);
+      const c = await api('POST /drivers/orders/:id/complete', 'POST', `/drivers/orders/${id}/complete`, this.token, {}, this.base);
+      if (c.ok) { counters.completed++; window.completed++; if (c0) rec('sifariş → tamamlandı (s)', (performance.now() - c0) / 1000); }
+    } finally {
+      orderCreatedAt.delete(id);
+      this.busy = false;
+    }
   }
 }
 
 // ---------- müştərilər ----------
-const freeCustomers = acc.customers.map((c, i) => ({ id: c.id, token: tok(c.id, 'CUSTOMER'), base: APIS[(i + 1) % APIS.length] }));
+const freeCustomers = [];
 const openSockets = [];
 function openCustomer(c, i) {
   const s = connect(c.token, APIS[(i + 1) % APIS.length]);
   s.on('connect_error', () => counters.sockErr++);
+  s.on('disconnect', () => { if (!stopping) counters.disconnects++; });
   const center = { latitude: CENTER.lat + rnd(0.05), longitude: CENTER.lng + rnd(0.07) };
   let t0 = 0;
   s.on('nearby_drivers', () => { if (t0) rec('ws nearby_drivers cavabı', performance.now() - t0); t0 = 0; });
   const ask = () => { if (s.connected) { t0 = performance.now(); s.emit('subscribe_nearby', { ...center, radiusM: 3000, includeBusy: true }); } };
   s.on('connect', ask);
   const iv = setInterval(ask, 8000 * (0.9 + Math.random() * 0.2));
-  openSockets.push({ s, iv });
+  // Açıq tətbiq vaxtaşırı öz konumunu göndərir (~30 s)
+  const iv2 = setInterval(() => { if (s.connected) s.emit('customer_location_update', { latitude: center.latitude + rnd(0.0003), longitude: center.longitude + rnd(0.0003) }); }, 30000 * (0.8 + Math.random() * 0.4));
+  openSockets.push({ s, iv, iv2 });
 }
 
 async function createOrder() {
   const c = freeCustomers.shift();
   if (!c) { counters.noCustomer++; return; }
-  const plat = CENTER.lat + rnd(0.05), plng = CENTER.lng + rnd(0.07);
-  const body = {
-    pickup: { lat: plat, lng: plng },
-    dropoff: { lat: plat + rnd(0.02), lng: plng + rnd(0.02) },
-    distanceMeters: 4000, durationMin: 10, vehicleType: 'basic', paymentMethod: 'CASH',
-  };
-  // Sifariş verən müştərinin tətbiqi açıqdır: sürücünün canlı konumu və status hadisələri ona çatmalıdır
+  const plat = CENTER.lat + rnd(0.05); const plng = CENTER.lng + rnd(0.07);
+  const trip = { pickup: { lat: plat, lng: plng }, dropoff: { lat: plat + rnd(0.02), lng: plng + rnd(0.02) }, distanceMeters: 4000, durationMin: 10 };
   const cs = connect(c.token, c.base);
   let sawLoc = false; let sawStatus = false;
   cs.on('driver_location_updated', () => { if (!sawLoc) { sawLoc = true; counters.custSawDriverLocation++; } });
   cs.on('order_status_changed', () => { if (!sawStatus) { sawStatus = true; counters.custSawStatus++; } });
-  setTimeout(() => cs.close(), (TRIP_S + 40) * 1000);
+  setTimeout(() => cs.close(), (TRIP_S + PICKUP_S + 60) * 1000);
   await new Promise((r) => { if (cs.connected) r(); else { cs.once('connect', r); setTimeout(r, 3000); } });
+  // Tətbiq əvvəl qiymət göstərir
+  const q = await api('POST /customers/orders/quote', 'POST', '/customers/orders/quote', c.token, trip, c.base);
+  if (q.ok) counters.quotes++; else counters.quoteFail++;
+  await sleep(1000 + Math.random() * 3000); // istifadəçi qiyməti oxuyur
   const t = performance.now();
-  const r = await api('POST /customers/orders', 'POST', '/customers/orders', c.token, body, c.base);
+  const r = await api('POST /customers/orders', 'POST', '/customers/orders', c.token, { ...trip, vehicleType: 'basic', paymentMethod: 'CASH' }, c.base);
   if (r.ok && r.json.data && r.json.data.order) {
-    counters.ordersCreated++;
+    counters.ordersCreated++; window.created++;
     const id = String(r.json.data.order.id || r.json.data.order._id);
     orderCreatedAt.set(id, t);
     if (offerSeenAt.has(id)) { rec('sifariş → sürücüyə təklif', offerSeenAt.get(id) - t); offerSeenAt.delete(id); }
-    // müştəri sifariş ekranında aktiv sifarişi yoxlayır (tətbiq davranışı)
     api('GET /customers/orders/active', 'GET', '/customers/orders/active', c.token, undefined, c.base);
+    if (Math.random() * 100 < CANCEL_PCT) {
+      await sleep(5000 + Math.random() * 15000);
+      const cx = await api('POST /customers/orders/:id/cancel', 'POST', `/customers/orders/${id}/cancel`, c.token, { reason: 'loadtest' }, c.base);
+      if (cx.ok) counters.cancelledByCustomer++;
+    }
   } else counters.orderCreateFail++;
-  // müştəri sonra yenidən sifariş verə bilsin (sifariş bitəndən / ləğvdən sonra)
-  setTimeout(() => freeCustomers.push(c), (TRIP_S + 200) * 1000);
+  setTimeout(() => freeCustomers.push(c), (TRIP_S + PICKUP_S + 240) * 1000);
 }
 
-// ---------- server tərəfi: /health gecikməsi (event loop lag göstəricisi) ----------
+// ---------- server tərəfi ----------
 async function healthProbe() {
   while (!stopping) {
     const t = performance.now();
-    try { await Promise.all(APIS.map((b) => fetch(b + '/health', { signal: AbortSignal.timeout(10000) }))); rec('GET /health (event loop)', performance.now() - t); }
-    catch (_) { err('GET /health', 'TIMEOUT'); }
+    try { await Promise.all(APIS.map((b) => fetch(b + '/health', { signal: AbortSignal.timeout(10000) }))); rec('GET /health (event loop)', performance.now() - t); } catch (_) { rec('GET /health (event loop)', performance.now() - t); err('GET /health', 'TIMEOUT'); }
     await sleep(1000);
   }
 }
 
+// İstəyə bağlı: staging Redis / Mongo metrikaları (yalnız oxuma əmrləri: INFO, serverStatus)
+async function makeMonitors() {
+  const mons = [];
+  if (process.env.MONITOR_REDIS_URL) {
+    try {
+      const { createClient } = require('redis');
+      const rc = createClient({ url: process.env.MONITOR_REDIS_URL, socket: { tls: process.env.MONITOR_REDIS_URL.startsWith('rediss://'), rejectUnauthorized: false } });
+      rc.on('error', () => {});
+      await rc.connect();
+      mons.push(async () => {
+        const info = String(await rc.sendCommand(['INFO']));
+        const g = (k) => { const m = new RegExp(`^${k}:(.*)$`, 'm').exec(info); return m ? m[1].trim() : null; };
+        return { redis: { usedMemoryMB: Math.round(Number(g('used_memory')) / 1e6), opsPerSec: Number(g('instantaneous_ops_per_sec')), clients: Number(g('connected_clients')), cpuSys: Number(g('used_cpu_sys')), cpuUser: Number(g('used_cpu_user')), evicted: Number(g('evicted_keys')) } };
+      });
+      mons.close = () => rc.quit().catch(() => {});
+    } catch (e) { console.error('[loadtest] Redis monitor qoşulmadı:', e.message); }
+  }
+  if (process.env.MONITOR_MONGODB_URI) {
+    try {
+      const { MongoClient } = require('mongodb');
+      const mc = await MongoClient.connect(process.env.MONITOR_MONGODB_URI, { maxPoolSize: 1 });
+      mons.push(async () => {
+        const s = await mc.db('admin').command({ serverStatus: 1 });
+        return { mongo: { connections: s.connections && s.connections.current, opcounters: s.opcounters, residentMB: s.mem && s.mem.resident, queued: s.globalLock && s.globalLock.currentQueue } };
+      });
+    } catch (e) { console.error('[loadtest] Mongo monitor qoşulmadı:', e.message); }
+  }
+  return mons;
+}
+
 function pct(a, p) { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))]; }
 
-let stopping = false;
 (async () => {
-  console.error(`[${LABEL}] sürücü=${DRIVERS} açıq müştəri=${OPEN_CUSTOMERS} sifariş/s=${ORDER_RATE} müddət=${DURATION}s`);
+  console.error(`[${LABEL}] sürücü=${DRIVERS} açıq müştəri=${OPEN_CUSTOMERS} sifariş/s=${ORDER_RATE} müddət=${DURATION}s rədd=${REJECT_PCT}% cavabsız=${IGNORE_PCT}% ləğv=${CANCEL_PCT}%`);
+  fs.mkdirSync(RESULTS_DIR, { recursive: true });
+  const timelineFile = path.join(RESULTS_DIR, `${LABEL}.timeline.jsonl`);
+  fs.writeFileSync(timelineFile, '');
   const drivers = acc.drivers.slice(0, DRIVERS).map((a, i) => new SimDriver(a, i));
-  // Bağlantılar RAMP_S ərzində yayılır (real tətbiqlər eyni anda qoşulmur)
-  const total = drivers.length + OPEN_CUSTOMERS;
+  const openCust = acc.customers.slice(acc.customers.length - OPEN_CUSTOMERS).map((c) => ({ token: tok(c.id, 'CUSTOMER') }));
+  acc.customers.slice(0, acc.customers.length - OPEN_CUSTOMERS).forEach((c, i) => freeCustomers.push({ id: c.id, token: tok(c.id, 'CUSTOMER'), base: APIS[(i + 1) % APIS.length] }));
+  const total = drivers.length + openCust.length;
   const gap = (RAMP_S * 1000) / Math.max(total, 1);
-  const custForSockets = acc.customers.slice(acc.customers.length - OPEN_CUSTOMERS).map((c) => ({ token: tok(c.id, 'CUSTOMER') }));
-  // bu müştərilər sifariş üçün istifadə olunmasın
-  freeCustomers.splice(freeCustomers.length - OPEN_CUSTOMERS, OPEN_CUSTOMERS);
-  let di = 0, ci = 0;
+  let di = 0; let ci = 0;
   for (let k = 0; k < total; k++) {
-    if (di < drivers.length && (k % 2 === 0 || ci >= custForSockets.length)) drivers[di++].start();
-    else if (ci < custForSockets.length) { openCustomer(custForSockets[ci], ci); ci++; }
+    if (di < drivers.length && (k % 2 === 0 || ci >= openCust.length)) drivers[di++].start();
+    else if (ci < openCust.length) { openCustomer(openCust[ci], ci); ci++; }
     if (gap >= 1) await sleep(gap); else if (k % Math.ceil(1 / gap) === 0) await sleep(1);
   }
   healthProbe();
-  // ölçmə yalnız ramp-dan sonra
-  for (const k of Object.keys(lat)) lat[k] = [];
+  const monitors = await makeMonitors();
+  for (const k of Object.keys(lat)) delete lat[k];
   const t0 = Date.now();
-  const interval = 1000 / ORDER_RATE;
+  // Zaman xətti: uzun testdə sabitlik (gecikmə / xəta / tamamlanma trendləri, yük generatorunun yaddaşı)
+  const tl = setInterval(async () => {
+    const row = { t: Math.round((Date.now() - t0) / 1000), rps: +(window.reqs / TIMELINE_S).toFixed(1), errPerSec: +(window.errors / TIMELINE_S).toFixed(2), created: window.created, completed: window.completed, connectedDrivers: drivers.filter((d) => d.s && d.s.connected).length, genHeapMB: Math.round(process.memoryUsage().heapUsed / 1e6) };
+    const h = lat['GET /health (event loop)'];
+    if (h && h.arr.length) row.healthP95 = Math.round(pct(h.arr.slice(-60), 95));
+    window = { reqs: 0, errors: 0, completed: 0, created: 0 };
+    for (const m of monitors) { try { Object.assign(row, await m()); } catch (_) { /* yox */ } }
+    fs.appendFileSync(timelineFile, `${JSON.stringify(row)}\n`);
+    console.error(`[${LABEL}] ${JSON.stringify(row)}`);
+  }, TIMELINE_S * 1000);
+  const interval = ORDER_RATE > 0 ? 1000 / ORDER_RATE : 0;
   let next = Date.now();
   while (Date.now() - t0 < DURATION * 1000) {
     if (ORDER_RATE > 0) createOrder();
-    next += interval;
+    next += interval || 1000;
     await sleep(Math.max(0, next - Date.now()));
   }
-  // qalan səfərlərin bitməsini gözlə
-  await sleep((TRIP_S + 12) * 1000);
+  await sleep((TRIP_S + PICKUP_S + 15) * 1000);
   stopping = true;
+  clearInterval(tl);
+  if (monitors.close) monitors.close();
 
   const summary = {};
-  for (const [k, a] of Object.entries(lat)) {
-    summary[k] = { n: a.length, p50: Math.round(pct(a, 50)), p95: Math.round(pct(a, 95)), p99: Math.round(pct(a, 99)), max: Math.round(Math.max(...a)) };
+  for (const [k, m] of Object.entries(lat)) {
+    const a = m.arr;
+    summary[k] = { n: m.n, p50: Math.round(pct(a, 50)), p95: Math.round(pct(a, 95)), p99: Math.round(pct(a, 99)), max: Math.round(a.reduce((x, y) => (y > x ? y : x), 0)) };
   }
-  const result = { label: LABEL, config: { SERVERS: APIS.length, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S }, counters, errors: errs, latencyMs: summary };
+  const expectedToComplete = counters.ordersCreated - counters.cancelledByCustomer;
+  const result = {
+    label: LABEL,
+    config: { SERVERS: APIS.length, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S, PICKUP_S, REJECT_PCT, IGNORE_PCT, CANCEL_PCT },
+    counters,
+    completionRatePct: expectedToComplete > 0 ? +((100 * counters.completed) / expectedToComplete).toFixed(1) : null,
+    errorRatePct: +((100 * Object.values(errs).reduce((x, y) => x + y, 0)) / Math.max(1, Object.values(lat).reduce((x, m) => x + m.n, 0))).toFixed(2),
+    errors: errs,
+    latencyMs: summary,
+  };
   console.log(JSON.stringify(result));
   for (const d of drivers) d.s && d.s.close();
-  for (const o of openSockets) { clearInterval(o.iv); o.s.close(); }
+  for (const o of openSockets) { clearInterval(o.iv); clearInterval(o.iv2); o.s.close(); }
   process.exit(0);
 })();

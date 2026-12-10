@@ -20,7 +20,8 @@ function makeStore(prefix) {
         const p = client.sendCommand(args);
         let t;
         const timeout = new Promise((_, reject) => {
-          t = setTimeout(() => reject(new Error('REDIS_TIMEOUT')), COMMAND_TIMEOUT_MS);
+          // setImmediate: event loop bloklanıbsa soketdə gözləyən cavab əvvəl oxunsun (yalançı REDIS_TIMEOUT olmasın)
+          t = setTimeout(() => setImmediate(() => reject(new Error('REDIS_TIMEOUT'))), COMMAND_TIMEOUT_MS);
         });
         return Promise.race([p, timeout]).finally(() => clearTimeout(t));
       },

@@ -4,8 +4,12 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 // Təhlükəsizlik: bu skript drivers/orders kolleksiyalarını SİLİR. Yalnız lokal/test bazasında işləyir.
 const _uri = process.env.MONGODB_URI || '';
-if (!/\/\/(localhost|127\.0\.0\.1|mongo)(:|\/)/.test(_uri) && process.env.LOADTEST_ALLOW_PROD !== 'true') {
-  console.error('[loadtest] MONGODB_URI lokal baza deyil. Production bazasında işlətməyin! (məcburi: LOADTEST_ALLOW_PROD=true)');
+// AUDIT: əvvəl LOADTEST_ALLOW_PROD=true ilə İSTƏNİLƏN bazada (production da) sürücü/sifariş məlumatları silinə bilərdi.
+// İndi lokal olmayan baza yalnız LOADTEST_TARGET=staging VƏ ünvanında staging/stg/loadtest sözü olduqda qəbul olunur.
+const _local = /\/\/(localhost|127\.0\.0\.1|mongo)(:|\/)/.test(_uri);
+const _staging = process.env.LOADTEST_TARGET === 'staging' && /(staging|stg|loadtest)/i.test(_uri);
+if (!_local && !_staging) {
+  console.error('[loadtest] Baza lokal deyil və staging kimi tanınmadı. Yalnız LOADTEST_TARGET=staging və ünvanında "staging"/"stg"/"loadtest" olan bazada işləyir. Production-da işlətməyin!');
   process.exit(1);
 }
 const appDir = path.join(__dirname, '..', '..');

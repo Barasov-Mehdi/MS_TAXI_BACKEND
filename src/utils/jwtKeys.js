@@ -20,4 +20,23 @@ function secretKey(secret) {
   return k;
 }
 
-module.exports = { secretKey };
+/**
+ * Access / cihaz tokenini yoxlayır. Açar rotasiyası üçün: JWT_ACCESS_SECRET_PREVIOUS təyin olunubsa, cari açarla
+ * keçməyən token köhnə açarla da yoxlanılır (keçid müddətində açıq tətbiqlər 401 almasın). Rotasiyadan ~1 gün sonra
+ * PREVIOUS silinir. Yeni tokenlər HƏMİŞƏ cari açarla imzalanır. suffix: '' (access) və ya ':device'.
+ */
+function verifyAccess(token, suffix = '') {
+  // eslint-disable-next-line global-require
+  const jwt = require('jsonwebtoken');
+  // eslint-disable-next-line global-require
+  const config = require('../config');
+  try {
+    return jwt.verify(token, secretKey(`${config.jwt.accessSecret}${suffix}`));
+  } catch (e) {
+    const prev = process.env.JWT_ACCESS_SECRET_PREVIOUS;
+    if (!prev || e.name === 'TokenExpiredError') throw e;
+    return jwt.verify(token, secretKey(`${prev}${suffix}`));
+  }
+}
+
+module.exports = { secretKey, verifyAccess };

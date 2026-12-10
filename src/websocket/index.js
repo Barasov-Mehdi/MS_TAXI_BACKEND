@@ -1,4 +1,3 @@
-const jwt = require('jsonwebtoken');
 const { Server } = require('socket.io');
 const config = require('../config');
 const { User, Customer, Driver, Order } = require('../models');
@@ -8,6 +7,8 @@ const hotCache = require('../services/hotCache.service');
 const chatService = require('../services/chat.service');
 const dispatchService = require('../services/dispatch.service');
 const { sessionMismatch, sessionMismatchError } = require('../utils/session');
+const mongoose = require('mongoose');
+const { loadOrderInScope } = require('../middleware/adminScope');
 
 const LOCATION_MIN_INTERVAL_MS = 400; // eyni soketdən çox sıx konum yeniləməsi atılır
 // Açıq soketin hesab vəziyyəti bu intervalla yoxlanılır (+ təsadüfi 0–30 san, hamısı eyni anda sorğu atmasın)
@@ -85,7 +86,7 @@ function attachWebsocket(httpServer) {
     try {
       const token = socket.handshake.auth && socket.handshake.auth.token;
       if (!token) return next(new Error('UNAUTHORIZED'));
-      const payload = jwt.verify(token, require('../utils/jwtKeys').secretKey(config.jwt.accessSecret));
+      const payload = require('../utils/jwtKeys').verifyAccess(token);
       const user = await User.findById(payload.sub);
       if (!user || !user.isActive) return next(new Error('UNAUTHORIZED'));
       // Bir hesab = bir cihaz: köhnə cihazın soketi qəbul edilmir (tətbiq SESSION_REPLACED görüb çıxış edir)
@@ -115,6 +116,16 @@ function attachWebsocket(httpServer) {
     }
   };
 
+  // AUDIT: HTTP-dəki ümumi limit (300/dəq) soket hadisələrinə şamil olunmur. Hər hadisə növü üçün soket başına
+  // minimum interval: bir hesabın sonsuz döngüdə göndərdiyi hadisələr bazanı / push-u yükləməsin.
+  const tooSoon = (socket, key, ms) => {
+    const now = Date.now();
+    const k = `rl_${key}`;
+    if (socket.data[k] && now - socket.data[k] < ms) return true;
+    socket.data[k] = now;
+    return false;
+  };
+
   io.on('connection', async (socket) => {
     const user = socket.user;
     // Açıq soket vaxtaşırı yoxlanılır: hesab bloklanıb / silinib / başqa cihazdan daxil olunubsa bağlantı qırılır.
@@ -139,6 +150,9 @@ function attachWebsocket(httpServer) {
 
     socket.on('join_order', safe(async (orderId, cb) => {
       const reply = typeof cb === 'function' ? cb : () => {};
+      if (tooSoon(socket, 'join', 200)) return reply({ error: 'TOO_MANY_REQUESTS' });
+      // Səhv id (CastError) əvvəl 500 kimi loglanırdı
+      if (!mongoose.isValidObjectId(String(orderId || ''))) return reply({ error: 'ORDER_NOT_FOUND' });
       const order = await Order.findById(orderId);
       if (!order) return reply({ error: 'ORDER_NOT_FOUND' });
       if (user.role === 'CUSTOMER') {
@@ -147,7 +161,17 @@ function attachWebsocket(httpServer) {
       } else if (user.role === 'DRIVER') {
         const d = await Driver.findOne({ userId: user._id });
         if (!d || String(order.driverId) !== String(d._id)) return reply({ error: 'FORBIDDEN' });
-      } else if (user.role !== 'ADMIN') {
+      } else if (user.role === 'ADMIN') {
+        // AUDIT: regional admin əvvəl İSTƏNİLƏN şəhərin sifariş otağına qoşulub canlı konumu görə bilirdi (REST-də
+        // loadOrderInScope bunu bağlayır). Eyni qayda burada da tətbiq olunur.
+        if (user.adminCityId) {
+          try {
+            await loadOrderInScope({ user, query: {} }, orderId);
+          } catch (_) {
+            return reply({ error: 'ORDER_NOT_FOUND' });
+          }
+        }
+      } else {
         return reply({ error: 'FORBIDDEN' });
       }
       socket.join(`order:${orderId}`);
@@ -172,7 +196,14 @@ function attachWebsocket(httpServer) {
 
     socket.on('customer_location_update', safe(async (payload, cb) => {
       if (user.role !== 'CUSTOMER') throw Object.assign(new Error('FORBIDDEN'), { code: 'FORBIDDEN', status: 403 });
-      const c = await Customer.findOne({ userId: user._id }).select('_id').lean();
+      // AUDIT: limitsiz idi — bir soket saniyədə yüzlərlə Mongo yazısı edə və digərlərinin konum yazı növbəsini
+      // (boundedWrite) doldura bilərdi. Sərnişin konumu üçün saniyədə 1 kifayətdir; artıq olanlar sakitcə atılır.
+      if (tooSoon(socket, 'cloc', 1000)) return typeof cb === 'function' && cb({ ok: true, throttled: true });
+      if (!socket.data.customerId) {
+        const found = await Customer.findOne({ userId: user._id }).select('_id').lean();
+        socket.data.customerId = found ? found._id : null;
+      }
+      const c = socket.data.customerId ? { _id: socket.data.customerId } : null;
       await locationService.updateCustomerLocation(c, payload);
       if (typeof cb === 'function') cb({ ok: true });
     }));
@@ -194,6 +225,11 @@ function attachWebsocket(httpServer) {
     socket.on('unsubscribe_nearby', () => {});
 
     socket.on('message_send', safe(async (payload, cb) => {
+      // AUDIT: limitsiz idi (hər mesaj = DB yazısı + qarşı tərəfə bildiriş). İnsan 250 ms-dən tez yazmır.
+      if (tooSoon(socket, 'msg', 250)) {
+        if (typeof cb === 'function') cb({ error: 'TOO_MANY_REQUESTS' });
+        return;
+      }
       // Alıcı serverdə təyin olunur; göndərən sifarişin iştirakçısı olmalıdır (chat.service yoxlayır).
       const row = await chatService.sendMessage({
         orderId: payload && payload.orderId, senderUser: user,

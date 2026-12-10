@@ -91,23 +91,51 @@ function ready() {
 let failedSinceLog = 0;
 let lastFailLogAt = 0;
 /** Əmri vaxt limiti ilə icra edir. Xəta/gecikmə → null və 10 san Mongo rejimi. */
-async function run(args) {
-  const c = client();
+// AUDIT (yük testi B, REDIS_TIMEOUT): taymer Node-un ÖZ event loop-unda ölçülür. Proses CPU-da doyanda (event loop
+// 0.5–2 san bloklanır) taymer Redis cavabından ƏVVƏL işə düşürdü: cavab artıq soketdə gözləsə də "LIVE_TIMEOUT" sayılırdı.
+// Bircə yalançı timeout bütün instansiyanı 10 san Mongo rejiminə keçirir → Mongo-ya əlavə yük → daha çox bloklanma (spiral).
+// Düzəliş: (1) taymer işə düşəndə bir I/O dövrü (setImmediate) gözlənilir — soketdəki cavab oxunsun;
+// (2) Mongo rejiminə yalnız FAIL_WINDOW_MS ərzində FAIL_THRESHOLD xətadan sonra keçilir (real Redis kəsintisi dərhal
+// minlərlə xəta verir, ona görə aşkarlama gecikmir).
+const FAIL_THRESHOLD = Number(process.env.LIVE_FAIL_THRESHOLD || 3);
+const FAIL_WINDOW_MS = 5000;
+let recentFails = [];
+
+// Taymer bu qədər GEC işə düşübsə, gecikmənin səbəbi Redis yox, bu prosesin özünün doymasıdır (event loop bloklanıb).
+// Belə xəta Mongo rejiminə keçid üçün SAYILMIR: Mongo yolu daha ağırdır, doymuş prosesi daha da boğardı
+// (ölçülüb: 15 000 soket / 1 nüvə → event loop 5.3 san, 18 ölçmədən 15-də Mongo rejimi).
+const LOCAL_LAG_MS = Number(process.env.LIVE_LOCAL_LAG_MS || 200);
+function timeoutAfter(ms, setT) {
+  const due = Date.now() + ms;
+  return new Promise((_, reject) => {
+    setT(setTimeout(() => setImmediate(() => {
+      const e = new Error('LIVE_TIMEOUT');
+      e.localLag = Date.now() - due > LOCAL_LAG_MS;
+      reject(e);
+    }), ms));
+  });
+}
+
+async function guarded(promise, name) {
+  const args = [name];
   let t;
   try {
     return await Promise.race([
-      c.sendCommand(args.map(String)),
-      new Promise((_, reject) => {
-        t = setTimeout(() => reject(new Error('LIVE_TIMEOUT')), COMMAND_TIMEOUT_MS);
-      }),
+      promise,
+      timeoutAfter(COMMAND_TIMEOUT_MS, (x) => { t = x; }),
     ]);
   } catch (e) {
-    disabledUntil = Date.now() + 10_000;
+    const failAt = Date.now();
+    if (!(e && e.localLag)) {
+      recentFails = recentFails.filter((x) => failAt - x < FAIL_WINDOW_MS);
+      recentFails.push(failAt);
+      if (recentFails.length >= FAIL_THRESHOLD) disabledUntil = failAt + 10_000;
+    }
     // AUDIT: insident zamanı hər əmr üçün log yazılırdı (Mongo 10 san dayananda ~8000 sətir) — 10 san-də bir xülasə
     failedSinceLog += 1;
     const now = Date.now();
     if (now - lastFailLogAt >= 10_000) {
-      console.error(`[live] Redis əmri alınmadı (${failedSinceLog} əmr / son ${Math.round((now - (lastFailLogAt || now)) / 1000)} san), 10 san Mongo rejimi:`, args[0], e && e.message);
+      console.error(`[live] Redis əmri alınmadı (${failedSinceLog} əmr / son ${Math.round((now - (lastFailLogAt || now)) / 1000)} san), ${Date.now() < disabledUntil ? '10 san Mongo rejimi' : 'Redis rejimi qalır'}:`, args[0], e && e.message, e && e.localLag ? '(proses doyub, Redis xətası sayılmadı)' : '');
       lastFailLogAt = now;
       failedSinceLog = 0;
     }
@@ -115,6 +143,24 @@ async function run(args) {
   } finally {
     clearTimeout(t);
   }
+}
+
+async function run(args) {
+  return guarded(client().sendCommand(args.map(String)), args[0]);
+}
+
+/**
+ * Bir neçə əmr BİR pipeline-da, BİR taymerlə (əvvəl hər əmr üçün ayrıca Promise.race + setTimeout).
+ * Ölçülüb: nearby axtarışı 48 HMGET göndərir → 8 500 soketdə server CPU-su azalır (bax hesabat). Klient multi
+ * dəstəkləmirsə (testlərdəki saxta klient) köhnə yol.
+ */
+async function runMany(cmds) {
+  const c = client();
+  if (!cmds.length) return [];
+  if (!c || typeof c.multi !== 'function') return Promise.all(cmds.map((x) => run(x)));
+  const m = c.multi();
+  cmds.forEach((x) => m.addCommand(x.map(String)));
+  return guarded(m.execAsPipeline(), `${cmds[0][0]}x${cmds.length}`);
 }
 
 const num = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
@@ -146,7 +192,7 @@ async function get(driverId) {
 async function getMany(ids) {
   const out = new Map();
   if (!ids.length) return out;
-  const rows = await Promise.all(ids.map((id) => run(['HMGET', hashKey(id), ...FIELDS])));
+  const rows = await runMany(ids.map((id) => ['HMGET', hashKey(id), ...FIELDS]));
   ids.forEach((id, i) => {
     const v = parseHash(rows[i]);
     if (v) out.set(String(id), v);
@@ -316,6 +362,7 @@ async function sharedSet(key, value, ttlMs) {
 
 /** Yalnız testlər üçün: xəta sonrası 10 san-lik Mongo rejimini sıfırlayır. */
 function _resetBackoff() {
+  recentFails = [];
   disabledUntil = 0;
 }
 
