@@ -21,6 +21,8 @@
  *   node scripts/import-houses-auto.js --dry-run          → yalnız sayılar + scripts/data/zaqatala-houses.jsonl
  *   node scripts/import-houses-auto.js                    → bazaya yazır
  *   ... --ms-file binalar.csv.gz   Microsoft faylı internetsiz (əl ilə yüklənmiş) fayldan
+ *   ... --from-jsonl scripts/data/zaqatala-houses.jsonl   --dry-run-ın hazırladığı faylı yükləmədən bazaya yazır
+ *   Yüklənən Microsoft faylları scripts/data/ms-cache-də saxlanılır (təkrar işə salanda yenidən yüklənmir)
  *   ... --district Qax --osm scripts/data/qax-osm.json   başqa rayon (əvvəl: python scripts/data/export-region-osm.py
  *       azerbaijan.osm.pbf scripts/data/qax-osm.json <qərb> <cənub> <şərq> <şimal>)
  */
@@ -38,6 +40,7 @@ const arg = (k, d) => {
   return i >= 0 ? args[i + 1] : d;
 };
 const DRY = args.includes('--dry-run');
+const FROM_JSONL = arg('--from-jsonl', null);
 const OSM_FILE = arg('--osm', path.join(__dirname, 'data', 'zaqatala-osm.json'));
 const OUT_FILE = arg('--out', path.join(__dirname, 'data', `${String(arg('--district', 'Zaqatala')).toLowerCase()}-houses.jsonl`));
 const MS_FILE = arg('--ms-file', null);
@@ -152,16 +155,59 @@ const {tokensOf} = require('../src/utils/placeText');
 const tokens = (...parts) => tokensOf(...parts.filter(Boolean)).slice(0, 60);
 
 // ------------------------------------------------------------------ Microsoft binaları
+/** HTTPS GET: 30 san cavab gəlməsə / ötürmə 60 san dayanarsa xəta (əvvəl sonsuz gözləyirdi). */
 function get(url) {
   return new Promise((resolve, reject) => {
-    https
-      .get(url, res => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) return resolve(get(res.headers.location));
-        if (res.statusCode !== 200) return reject(new Error(`${url} → HTTP ${res.statusCode}`));
-        resolve(res);
-      })
-      .on('error', reject);
+    const req = https.get(url, {timeout: 30000}, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return resolve(get(res.headers.location));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`${url} → HTTP ${res.statusCode}`));
+      }
+      res.setTimeout(60000, () => res.destroy(new Error('yükləmə dayandı (60 san məlumat gəlmədi)')));
+      resolve(res);
+    });
+    req.on('timeout', () => req.destroy(new Error('server 30 san cavab vermədi')));
+    req.on('error', reject);
   });
+}
+
+/** Faylı diskə yükləyir (3 cəhd). Artıq yüklənibsə yenidən yükləmir. */
+const CACHE_DIR = path.join(__dirname, 'data', 'ms-cache');
+async function download(url, file) {
+  if (fs.existsSync(file) && fs.statSync(file).size > 0) {
+    console.log('  ✓ keşdən:', path.basename(file));
+    return file;
+  }
+  fs.mkdirSync(CACHE_DIR, {recursive: true});
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const tmp = `${file}.part`;
+    try {
+      const res = await get(url);
+      let got = 0;
+      let lastLog = Date.now();
+      res.on('data', ch => {
+        got += ch.length;
+        if (Date.now() - lastLog > 3000) {
+          lastLog = Date.now();
+          process.stdout.write(`    ${(got / 1048576).toFixed(1)} MB…\r`);
+        }
+      });
+      await require('stream/promises').pipeline(res, fs.createWriteStream(tmp));
+      fs.renameSync(tmp, file);
+      console.log(`  ✓ yükləndi: ${path.basename(file)} (${(got / 1048576).toFixed(1)} MB)`);
+      return file;
+    } catch (e) {
+      fs.rmSync(tmp, {force: true});
+      console.warn(`  ✗ cəhd ${attempt}/3: ${e.message}`);
+      if (attempt === 3) throw e;
+      await new Promise(r => setTimeout(r, 3000 * attempt));
+    }
+  }
+  return file;
 }
 
 function quadkeyBounds(qk) {
@@ -187,9 +233,11 @@ async function* msFeatures() {
     return;
   }
   console.log('Microsoft siyahısı yüklənir…');
-  const res = await get(MS_LINKS);
-  let csv = '';
-  for await (const ch of res) csv += ch;
+  // Siyahı böyükdür (~30 min sətir) və nadir dəyişir: 7 gün keşdə saxlanılır
+  const listFile = path.join(CACHE_DIR, 'dataset-links.csv');
+  if (fs.existsSync(listFile) && Date.now() - fs.statSync(listFile).mtimeMs > 7 * 864e5) fs.rmSync(listFile);
+  await download(MS_LINKS, listFile);
+  const csv = fs.readFileSync(listFile, 'utf8');
   const rows = csv
     .split(/\r?\n/)
     .slice(1)
@@ -200,11 +248,11 @@ async function* msFeatures() {
       return !(b.e < W || b.w > E || b.n < S || b.s > N);
     });
   if (!rows.length) throw new Error('Microsoft siyahısında bu ərazi üçün Azərbaycan faylı tapılmadı');
-  console.log(`${rows.length} fayl yüklənəcək`);
-  for (const r of rows) {
-    console.log('  →', r[2]);
-    const s = await get(r[2]);
-    const input = r[2].endsWith('.gz') ? s.pipe(zlib.createGunzip()) : s;
+  console.log(`${rows.length} fayl lazımdır`);
+  const files = [];
+  for (const r of rows) files.push(await download(r[2], path.join(CACHE_DIR, `${r[1]}.csv.gz`)));
+  for (const f of files) {
+    const input = fs.createReadStream(f).pipe(zlib.createGunzip());
     for await (const line of readline.createInterface({input})) yield line;
   }
 }
@@ -223,8 +271,57 @@ function polygonRing(line) {
   return null;
 }
 
+// ------------------------------------------------------------------ bazaya yazmaq
+async function writeDocs(docs) {
+  const now = new Date();
+  const mongoose = require('mongoose');
+  const config = require('../src/config');
+  const {KnownPlace} = require('../src/models');
+  console.log('Bazaya qoşulur…');
+  await mongoose.connect(config.mongoUri, {serverSelectionTimeoutMS: 20000});
+  // Admin düzəltdiyi / sildiyi evlər toxunulmaz qalır
+  const locked = new Set(
+    (await KnownPlace.find({source: 'auto', $or: [{edited: true}, {active: false}]}).select('osmId').lean()).map(d => d.osmId),
+  );
+  const todo = docs.filter(d => !locked.has(d.osmId));
+  let done = 0;
+  for (let i = 0; i < todo.length; i += 1000) {
+    const ops = todo.slice(i, i + 1000).map(d => ({
+      updateOne: {
+        filter: {osmId: d.osmId},
+        update: {$set: {...d, source: 'auto', importedAt: now}, $setOnInsert: {active: true}},
+        upsert: true,
+      },
+    }));
+    // eslint-disable-next-line no-await-in-loop
+    await KnownPlace.bulkWrite(ops, {ordered: false});
+    done += ops.length;
+    console.log(`  yazıldı: ${done}/${todo.length}`);
+  }
+  // Bu rayonda əvvəlki işə salmadan qalıb indi gəlməyən avtomatik evlər (bina silinib / qaydalar dəyişib)
+  const removed = await KnownPlace.deleteMany({
+    source: 'auto',
+    edited: {$ne: true},
+    active: {$ne: false},
+    importedAt: {$lt: now},
+    location: {$geoWithin: {$geometry: {type: 'Polygon', coordinates: [[[W, S], [E, S], [E, N], [W, N], [W, S]]]}}},
+  });
+  console.log(`Bazaya yazıldı: ${done} ev, ${removed.deletedCount || 0} köhnə avtomatik ev silindi, ${locked.size} admin düzəlişi saxlanıldı`);
+  await mongoose.disconnect();
+}
+
 // ------------------------------------------------------------------ əsas
 (async () => {
+  if (FROM_JSONL) {
+    const docs = fs
+      .readFileSync(FROM_JSONL, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map(l => JSON.parse(l));
+    console.log(`${FROM_JSONL}: ${docs.length} ev`);
+    if (!DRY) await writeDocs(docs);
+    return;
+  }
   const buildings = [];
   // 1) OSM binaları (adı / nömrəsi varsa saxlanılır)
   osm.buildings.forEach(b => {
@@ -259,7 +356,9 @@ function polygonRing(line) {
       ms++;
     }
   } catch (e) {
-    console.warn('Microsoft binaları yüklənmədi:', e.message, '→ yalnız OSM binaları ilə davam edilir');
+    // Yarımçıq məlumatla bazaya yazmaq olmaz: köhnə avtomatik evlər "artıq yoxdur" sayılıb silinərdi
+    if (!DRY) throw new Error(`Microsoft binaları yüklənmədi (${e.message}). Bazaya heç nə yazılmadı — yenidən cəhd edin.`);
+    console.warn('Microsoft binaları yüklənmədi:', e.message, '→ yoxlama yalnız OSM binaları ilə');
   }
   console.log(`Binalar: OSM ${osm.buildings.length}, Microsoft ${ms}`);
 
@@ -370,38 +469,7 @@ function polygonRing(line) {
     console.log('--dry-run: bazaya yazılmadı');
     return;
   }
-  const mongoose = require('mongoose');
-  const config = require('../src/config');
-  const {KnownPlace} = require('../src/models');
-  await mongoose.connect(config.mongoUri);
-  // Admin düzəltdiyi / sildiyi evlər toxunulmaz qalır
-  const locked = new Set(
-    (await KnownPlace.find({source: 'auto', $or: [{edited: true}, {active: false}]}).select('osmId').lean()).map(d => d.osmId),
-  );
-  const todo = docs.filter(d => !locked.has(d.osmId));
-  let done = 0;
-  for (let i = 0; i < todo.length; i += 1000) {
-    const ops = todo.slice(i, i + 1000).map(d => ({
-      updateOne: {
-        filter: {osmId: d.osmId},
-        update: {$set: {...d, source: 'auto', importedAt: now}, $setOnInsert: {active: true}},
-        upsert: true,
-      },
-    }));
-    // eslint-disable-next-line no-await-in-loop
-    await KnownPlace.bulkWrite(ops, {ordered: false});
-    done += ops.length;
-  }
-  // Bu rayonda əvvəlki işə salmadan qalıb indi gəlməyən avtomatik evlər (bina silinib / qaydalar dəyişib)
-  const removed = await KnownPlace.deleteMany({
-    source: 'auto',
-    edited: {$ne: true},
-    active: {$ne: false},
-    importedAt: {$lt: now},
-    location: {$geoWithin: {$geometry: {type: 'Polygon', coordinates: [[[W, S], [E, S], [E, N], [W, N], [W, S]]]}}},
-  });
-  console.log(`Bazaya yazıldı: ${done} ev, ${removed.deletedCount || 0} köhnə avtomatik ev silindi, ${locked.size} admin düzəlişi saxlanıldı`);
-  await mongoose.disconnect();
+  await writeDocs(docs);
 })().catch(e => {
   console.error('XƏTA:', e.message);
   process.exit(1);
