@@ -453,7 +453,7 @@ function cleanInput(body, { partial = false } = {}) {
 
 async function adminList({ q = '', source, page = 1, limit = 50 } = {}) {
   const filter = {};
-  if (source === 'osm' || source === 'admin') filter.source = source;
+  if (source === 'osm' || source === 'admin' || source === 'auto') filter.source = source;
   const tokens = queryTokens(q);
   if (tokens.length) filter.$and = tokens.map((t) => ({ tokens: { $regex: `^${escapeRegex(t)}` } }));
   const lim = Math.max(1, Math.min(200, Number(limit) || 50));
@@ -493,10 +493,12 @@ async function adminUpdate(id, body) {
   forgetHouseTileAt(place.location && place.location.coordinates); // köhnə yer
   Object.assign(place, data);
   fillHouseNumber(place);
-  if (place.source === 'osm') place.edited = true;
+  if (place.source === 'osm' || place.source === 'auto') place.edited = true;
+  // Admin avtomatik evi yoxlayıb düzəltdi: nömrə artıq təxmini deyil, növbəti avtomatik idxal toxunmur
+  if (place.source === 'auto') place.estimated = false;
   // OSM yerində alternativ adlar tokenlərdə qalsın: yalnız yeni sözlər əlavə olunur
   const fresh = tokensOf(place.name, place.address);
-  place.tokens = place.source === 'osm' ? [...new Set([...(place.tokens || []), ...fresh])] : fresh;
+  place.tokens = place.source === 'osm' || place.source === 'auto' ? [...new Set([...(place.tokens || []), ...fresh])] : fresh;
   await place.save();
   forgetHouseTileAt(place.location && place.location.coordinates); // yeni yer
   return place;
@@ -508,7 +510,8 @@ async function adminRemove(id) {
   const place = await KnownPlace.findById(id);
   if (!place) throw new AppError('PLACE_NOT_FOUND', 'Yer tapılmadı', 404);
   forgetHouseTileAt(place.location && place.location.coordinates);
-  if (place.source === 'osm') {
+  // OSM və avtomatik ev: silinmir, deaktiv edilir (növbəti idxalda geri qayıtmasın)
+  if (place.source === 'osm' || place.source === 'auto') {
     place.active = false;
     await place.save();
     return { id, deactivated: true };

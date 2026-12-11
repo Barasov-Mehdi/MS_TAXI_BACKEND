@@ -18,6 +18,11 @@ jest.mock('../src/models', () => {
   const match = (doc, f) => {
     if (f.active !== undefined && doc.active !== f.active) return false;
     if (f.houseNumber !== undefined && doc.houseNumber !== f.houseNumber) return false;
+    if (f.source !== undefined && doc.source !== f.source) return false;
+    if (f.estimated && f.estimated.$ne !== undefined && doc.estimated === f.estimated.$ne) return false;
+    if (f.estimated === true && doc.estimated !== true) return false;
+    if (f._id && f._id.$ne !== undefined && doc._id === f._id.$ne) return false;
+    if (f._id && f._id.$in && !f._id.$in.includes(doc._id)) return false;
     if (f.$or && !(typeof doc.houseNumber === 'string' || doc.kind === 'address')) return false;
     const g = f.location && f.location.$geoWithin;
     if (g && g.$centerSphere && !near(doc, g.$centerSphere)) return false;
@@ -55,6 +60,11 @@ jest.mock('../src/models', () => {
         return wrap({ ...saved });
       }),
       aggregate: jest.fn(async () => [{ name: 'Zaqatala', kind: 'city', distanceM: 800 }]),
+      updateMany: jest.fn(async (f, u) => {
+        mockDocs.forEach((d, i) => {
+          if (match(d, f)) mockDocs[i] = { ...d, ...u.$set };
+        });
+      }),
     },
   };
 });
@@ -122,4 +132,33 @@ test('sahə siyahısı: çox böyük sahə rədd olunur', async () => {
   const r = await svc.housesInBox({ minLat: 41.62, minLng: 46.63, maxLat: 41.64, maxLng: 46.65 });
   expect(r.houses).toHaveLength(1);
   expect(r.houses[0]).toMatchObject({ houseNumber: '1', street: 'Nizami küçəsi', active: true });
+});
+
+test('avtomatik (təxmini) ev admin-in real evini bloklamır və həmin binada gizlədilir', async () => {
+  mockDocs.push({
+    _id: 'auto000000000000000000001',
+    kind: 'address',
+    source: 'auto',
+    estimated: true,
+    active: true,
+    houseNumber: '7',
+    street: 'Aydın Muradov küç.',
+    name: 'Aydın Muradov küç. 7',
+    location: { type: 'Point', coordinates: [46.6411, 41.6321] },
+  });
+  const h = await svc.createHouse({ street: 'Aydın Muradov küç.', houseNumber: '7', lat: 41.63211, lng: 46.64111 });
+  expect(h).toMatchObject({ houseNumber: '7', source: 'admin' });
+  const auto = mockDocs.find((d) => d._id === 'auto000000000000000000001');
+  expect(auto).toMatchObject({ active: false, edited: true });
+});
+
+test('avtomatik evlər toplu təsdiqlənir (yalnız source: auto)', async () => {
+  mockDocs.push(
+    { _id: '65b000000000000000000001', kind: 'address', source: 'auto', estimated: true, active: true, houseNumber: '3', street: 'X', location: { type: 'Point', coordinates: [46.6, 41.6] } },
+    { _id: '65b000000000000000000002', kind: 'address', source: 'admin', active: true, houseNumber: '5', street: 'X', location: { type: 'Point', coordinates: [46.6, 41.6] } },
+  );
+  const r = await svc.confirmHouses({ ids: ['65b000000000000000000001', '65b000000000000000000002', 'bad'] });
+  expect(r).toEqual({ confirmed: 1 });
+  expect(mockDocs.find((d) => d._id === '65b000000000000000000001')).toMatchObject({ estimated: false, edited: true });
+  await expect(svc.confirmHouses({ ids: [] })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
 });

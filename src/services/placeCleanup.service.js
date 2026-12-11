@@ -70,7 +70,7 @@ function buildFilter(params = {}) {
     const r = Math.min(Math.max(Number.isFinite(radiusKm) ? radiusKm : 15, 0.1), 300);
     filter.location = { $geoWithin: { $centerSphere: [[lng, lat], r / EARTH_RADIUS_KM] } };
   }
-  if (params.source === 'osm' || params.source === 'admin') filter.source = params.source;
+  if (params.source === 'osm' || params.source === 'admin' || params.source === 'auto') filter.source = params.source;
   if (KINDS.includes(params.kind)) filter.kind = params.kind;
   if (params.active === 'true') filter.active = { $ne: false };
   if (params.active === 'false') filter.active = false;

@@ -13,6 +13,7 @@
     "indexes": "node scripts/sync-indexes.js",
     "loadtest:seed": "node scripts/loadtest/seed.js",
     "import:osm": "node scripts/import-osm.js",
+    "import:houses": "node scripts/import-houses-auto.js",
     "loadtest:prep": "node scripts/loadtest/prep.js",
     "loadtest": "node scripts/loadtest/load.js",
     "check:pricing": "node scripts/check-pricing.js"

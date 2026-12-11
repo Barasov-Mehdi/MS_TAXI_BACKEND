@@ -13,6 +13,7 @@
  *  GET    /admin/known-places/streets?lat=&lng=&q=                     yaxındakı küçələr / kəndlər
  *  POST   /admin/known-places/houses       { street, houseNumber, lat, lng }   yeni ev (409 HOUSE_EXISTS — təkrar)
  *  PATCH  /admin/known-places/houses/:id   { street?, houseNumber?, lat?, lng?, active? }
+ *  POST   /admin/known-places/houses/confirm { ids: [...] }   avtomatik (təxmini) evləri toplu təsdiqlə (maks 500)
  *  Silmək: DELETE /admin/known-places/:id
  *
  *  "Ünvan təmizliyi" (yalnız baş admin; bax services/placeCleanup.service.js):
@@ -122,6 +123,14 @@ router.post('/houses', async (req, res, next) => {
     const house = await houses.createHouse(req.body || {});
     audit(req, 'HOUSE_CREATE', house.id, { name: `${house.street} ${house.houseNumber}`, lat: house.lat, lng: house.lng });
     ok(res, { house }, {}, 201);
+  } catch (e) { next(e); }
+});
+
+router.post('/houses/confirm', async (req, res, next) => {
+  try {
+    const r = await houses.confirmHouses(req.body || {});
+    audit(req, 'HOUSE_CONFIRM', null, { count: r.confirmed });
+    ok(res, r);
   } catch (e) { next(e); }
 });
 

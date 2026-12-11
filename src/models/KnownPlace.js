@@ -4,6 +4,8 @@ const mongoose = require('mongoose');
  * Öz ünvan bazası: OpenStreetMap-dən köçürülmüş və admin tərəfindən əlavə edilmiş yerlər.
  * Müştəri axtarışı əvvəlcə burada aparılır (pulsuz), tapılmasa Mapbox-a gedir.
  *
+ * Avtomatik evlər (source: auto): Microsoft bina konturları (ODbL) + OSM küçələri, nömrələr təxminidir.
+ *
  * Qeyd: Mapbox / Google nəticələri BURAYA YAZILMIR — onların istifadə qaydaları nəticələri
  * saxlamağı qadağan edir. Yalnız OSM (ODbL lisenziyası, "© OpenStreetMap" göstərilməlidir) və admin məlumatı.
  */
@@ -29,7 +31,10 @@ const knownPlaceSchema = new mongoose.Schema(
     street: { type: String, default: undefined, maxlength: 200 },
     // Axtarış üçün sadələşdirilmiş sözlər (ad + alternativ adlar + ünvan)
     tokens: { type: [String], default: [] },
-    source: { type: String, enum: ['osm', 'admin'], required: true },
+    // osm: OpenStreetMap; admin: əl ilə; auto: scripts/import-houses-auto.js (bina konturları + təxmini nömrə)
+    source: { type: String, enum: ['osm', 'admin', 'auto'], required: true },
+    // Nömrə avtomatik verilib (rəsmi deyil). Admin düzəldəndə false olur.
+    estimated: { type: Boolean, default: undefined },
     osmId: { type: String, default: undefined }, // "n123" / "w456" — təkrar importda yenilənir
     // Sıralama: böyük şəhər, məşhur məkan yuxarı çıxır; admin əl ilə artıra bilər
     rank: { type: Number, default: 0 },

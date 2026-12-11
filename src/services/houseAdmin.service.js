@@ -60,6 +60,8 @@ function toHouse(p) {
     lat,
     lng,
     source: p.source,
+    // Avtomatik verilmiş (rəsmi olmayan) nömrə — admin paneldə fərqli rənglə göstərmək olar
+    estimated: p.estimated === true,
     active: p.active !== false,
   };
 }
@@ -71,7 +73,7 @@ async function housesInBox(query) {
     $or: [{ houseNumber: { $type: 'string' } }, { kind: 'address' }],
     location: { $geoWithin: { $geometry: polygonOf(b) } },
   })
-    .select('name address houseNumber street location source active')
+    .select('name address houseNumber street location source active estimated')
     .limit(BOX_LIMIT)
     .lean();
   const houses = rows.filter((p) => p.location && Array.isArray(p.location.coordinates)).map(toHouse);
@@ -242,6 +244,8 @@ async function findDuplicate({ street, houseNumber, pt }, exceptId) {
   const rows = await KnownPlace.find({
     active: true,
     houseNumber,
+    // Avtomatik (təxmini) nömrələr admin-in real evini bloklamır
+    estimated: { $ne: true },
     location: { $geoWithin: { $centerSphere: [[pt.lng, pt.lat], DUPLICATE_RADIUS_M / 6378100] } },
   })
     .select('name street houseNumber location')
@@ -261,6 +265,24 @@ function fill(doc, { street, houseNumber, pt }, area) {
   doc.tokens = [...new Set([...(doc.kind === 'poi' ? doc.tokens || [] : []), ...tokensOf(doc.name, doc.address, street, houseNumber)])];
 }
 
+/**
+ * Admin real ev yazdı: eyni binadakı (≈15 m) və eyni küçədə eyni nömrəni daşıyan (≈400 m) avtomatik, təxmini
+ * evlər gizlədilir (edited: true — növbəti avtomatik idxal onları geri qaytarmır).
+ */
+const AUTO_SAME_BUILDING_M = 15;
+const AUTO_SAME_STREET_M = 400;
+async function replaceAutoHouses(pt, street, houseNumber, exceptId) {
+  const lock = { $set: { active: false, edited: true } };
+  const near = (m) => ({ $geoWithin: { $centerSphere: [[pt.lng, pt.lat], m / 6378100] } });
+  await KnownPlace.updateMany({ source: 'auto', estimated: true, active: true, _id: { $ne: exceptId }, location: near(AUTO_SAME_BUILDING_M) }, lock);
+  const want = normalizeText(street);
+  const same = await KnownPlace.find({ source: 'auto', estimated: true, active: true, houseNumber, location: near(AUTO_SAME_STREET_M) })
+    .select('street name')
+    .lean();
+  const ids = same.filter((r) => normalizeText(r.street || r.name).startsWith(want)).map((r) => r._id);
+  if (ids.length) await KnownPlace.updateMany({ _id: { $in: ids } }, lock);
+}
+
 async function createHouse(body) {
   const data = cleanHouse(body || {});
   const dup = await findDuplicate(data);
@@ -268,6 +290,7 @@ async function createHouse(body) {
   const doc = { kind: 'address', source: 'admin', active: true, rank: 0 };
   fill(doc, data, await settlementName(data.pt));
   const place = await KnownPlace.create(doc);
+  await replaceAutoHouses(data.pt, data.street, data.houseNumber, place._id);
   knownPlaces.forgetHouseTileAt(place.location.coordinates);
   knownPlaces.clearSearchCache();
   return toHouse(place.toObject ? place.toObject() : place);
@@ -309,11 +332,29 @@ async function updateHouse(id, body) {
   const moved = patch.pt && haversineMeters(current.pt.lat, current.pt.lng, next.pt.lat, next.pt.lng) > 300;
   fill(place, next, moved || !place.address ? await settlementName(next.pt) : undefined);
   if (body && body.active !== undefined) place.active = !!body.active;
-  if (place.source === 'osm') place.edited = true;
+  if (place.source === 'osm' || place.source === 'auto') place.edited = true;
+  // Admin avtomatik evi yoxlayıb düzəltdi / təsdiqlədi: nömrə artıq təxmini deyil
+  if (place.source === 'auto') place.estimated = false;
   await place.save();
   knownPlaces.forgetHouseTileAt(place.location.coordinates);
   knownPlaces.clearSearchCache();
   return toHouse(place.toObject());
 }
 
-module.exports = { housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, parseBox, MAX_BOX_DEG };
+/**
+ * Avtomatik (təxmini) evləri toplu təsdiqləmək: nömrə düzgündür → estimated: false, edited: true
+ * (növbəti avtomatik idxal onlara toxunmur). Yalnız source: 'auto' sənədlərə təsir edir.
+ */
+const CONFIRM_MAX = 500;
+async function confirmHouses(body) {
+  const ids = (Array.isArray(body && body.ids) ? body.ids : []).filter((id) => mongoose.isValidObjectId(id)).slice(0, CONFIRM_MAX);
+  if (!ids.length) throw new AppError('VALIDATION_ERROR', 'Təsdiqlənəcək ev seçilməyib', 400);
+  const rows = await KnownPlace.find({ _id: { $in: ids }, source: 'auto' }).select('location').lean();
+  if (!rows.length) return { confirmed: 0 };
+  await KnownPlace.updateMany({ _id: { $in: rows.map((r) => r._id) } }, { $set: { estimated: false, edited: true } });
+  rows.forEach((r) => r.location && knownPlaces.forgetHouseTileAt(r.location.coordinates));
+  knownPlaces.clearSearchCache();
+  return { confirmed: rows.length };
+}
+
+module.exports = { housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG };
