@@ -14,6 +14,8 @@
  *  POST   /admin/known-places/houses       { street, houseNumber, lat, lng }   yeni ev (409 HOUSE_EXISTS — təkrar)
  *  PATCH  /admin/known-places/houses/:id   { street?, houseNumber?, lat?, lng?, active? }
  *  POST   /admin/known-places/houses/confirm { ids: [...] }   avtomatik (təxmini) evləri toplu təsdiqlə (maks 500)
+ *  POST   /admin/known-places/houses/purge-inactive { scope: 'box'|'all', box?, apply? }  gizli evləri say / birdəfəlik sil
+ *  DELETE /admin/known-places/houses/:id/permanent   tək gizli evi birdəfəlik sil
  *  POST   /admin/known-places/streets/renumber  küçə boyu bütün evləri nömrələ (önbaxış / tətbiq):
  *           { street, area?, key?, scheme?: 'odd-even'|'sequential', start?, reverse?, swapSides?,
  *             maxDistanceM?, includeManual?, apply? }
@@ -134,6 +136,38 @@ router.post('/houses/confirm', async (req, res, next) => {
   try {
     const r = await houses.confirmHouses(req.body || {});
     audit(req, 'HOUSE_CONFIRM', null, { count: r.confirmed });
+    ok(res, r);
+  } catch (e) { next(e); }
+});
+
+// Gizli (active: false) evlər: sahədə / bütün bazada say (apply=false) və ya birdəfəlik sil (apply=true).
+// Bütün baza — yalnız baş admin.
+router.post('/houses/purge-inactive', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const scope = body.scope === 'all' ? 'all' : 'box';
+    const run = () => houses.purgeInactive({ scope, box: body.box, apply: body.apply === true });
+    if (scope === 'all') {
+      return requireSuperAdmin(req, res, async (err) => {
+        if (err) return next(err);
+        try {
+          const r = await run();
+          if (r.deleted) audit(req, 'HOUSES_PURGE_INACTIVE', null, { scope, deleted: r.deleted });
+          ok(res, r);
+        } catch (e) { next(e); }
+      });
+    }
+    const r = await run();
+    if (r.deleted) audit(req, 'HOUSES_PURGE_INACTIVE', null, { scope, box: body.box, deleted: r.deleted });
+    return ok(res, r);
+  } catch (e) { return next(e); }
+});
+
+// Tək gizli evi birdəfəlik sil
+router.delete('/houses/:id/permanent', async (req, res, next) => {
+  try {
+    const r = await houses.removeInactiveHouse(req.params.id);
+    audit(req, 'HOUSE_DELETE_PERMANENT', req.params.id, r);
     ok(res, r);
   } catch (e) { next(e); }
 });

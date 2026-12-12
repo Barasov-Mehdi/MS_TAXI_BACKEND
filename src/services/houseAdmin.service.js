@@ -357,4 +357,38 @@ async function confirmHouses(body) {
   return { confirmed: rows.length };
 }
 
-module.exports = { housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };
+/**
+ * Gizlədilmiş (active: false) evləri BİRDƏFƏLİK silmək.
+ *  - scope 'box': sahə (minLat/minLng/maxLat/maxLng, ~13 km-ə qədər) — panelin görünən sahəsi
+ *  - scope 'all': bütün baza (yalnız baş admin — route yoxlayır)
+ *  - apply: false → yalnız say (silinmir)
+ * Qeyd: OSM / avtomatik ev silinəndən sonra təkrar idxal (import-osm, import-houses-auto, küçə OSM yükləməsi) onu
+ * yenidən gətirə bilər — gizli saxlamaq bunun qarşısını alırdı.
+ */
+async function purgeInactive({ scope, box, apply } = {}) {
+  const filter = { active: false, kind: 'address' };
+  if (scope !== 'all') {
+    const b = parseBox(box || {});
+    filter.location = { $geoWithin: { $geometry: polygonOf(b) } };
+  }
+  const count = await KnownPlace.countDocuments(filter);
+  if (!apply || !count) return { count, deleted: 0 };
+  const r = await KnownPlace.deleteMany(filter);
+  knownPlaces.clearHouseCache();
+  knownPlaces.clearSearchCache();
+  return { count, deleted: r.deletedCount || 0 };
+}
+
+/** Tək gizli evi birdəfəlik silmək (aktiv evə icazə yoxdur — əvvəl gizlədilməlidir). */
+async function removeInactiveHouse(id) {
+  if (!mongoose.isValidObjectId(id)) throw new AppError('PLACE_NOT_FOUND', 'Ev tapılmadı', 404);
+  const place = await KnownPlace.findById(id).select('active kind location').lean();
+  if (!place || place.kind !== 'address') throw new AppError('PLACE_NOT_FOUND', 'Ev tapılmadı', 404);
+  if (place.active !== false) throw new AppError('HOUSE_ACTIVE', 'Yalnız gizlədilmiş ev birdəfəlik silinə bilər', 400);
+  await KnownPlace.deleteOne({ _id: id });
+  knownPlaces.forgetHouseTileAt(place.location && place.location.coordinates);
+  knownPlaces.clearSearchCache();
+  return { id, deleted: true };
+}
+
+module.exports = { purgeInactive, removeInactiveHouse, housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };
