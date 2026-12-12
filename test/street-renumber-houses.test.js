@@ -28,11 +28,12 @@ jest.mock('../src/models', () => {
     StreetLine: { find: jest.fn(() => q([])) },
     KnownPlace: {
       find: jest.fn((f) => {
-        if (f.kind && f.kind.$in) return q([mockVillage]);
-        if (f.street && f.street.$regex) {
-          const re = new RegExp(f.street.$regex, f.street.$options);
-          return q(mockHouses.filter((h) => re.test(h.street)));
+        if (f.$or) {
+          const r0 = f.$or[0].street;
+          const re = new RegExp(r0.$regex, r0.$options);
+          return q(mockHouses.filter((h) => re.test(h.street || '') || re.test(h.name || '')));
         }
+        if (f.kind && f.kind.$in) return q([mockVillage]);
         return q(mockHouses); // sahədəki evlər
       }),
       findOne: jest.fn(() => {
@@ -47,6 +48,11 @@ jest.mock('../src/models', () => {
   };
 });
 jest.mock('../src/services/houseAdmin.service', () => ({ settlementName: jest.fn(async () => ['Zilban', 'Zaqatala']) }));
+jest.mock('../src/services/osmStreetImport.service', () => ({
+  TOTAL_BUDGET_MS: 1000,
+  importStreetFromOsm: jest.fn(async () => ({ ways: 0, places: 0 })),
+  importBuildingsAlong: jest.fn(async () => 0),
+}));
 jest.mock('../src/services/knownPlace.service', () => ({ forgetHouseTileAt: jest.fn(), clearSearchCache: jest.fn() }));
 
 const { renumberStreet } = require('../src/services/streetRenumber.service');
@@ -66,6 +72,25 @@ test('OSM-də olmayan küçə: evlərdən qurulur, "Zilban kəndi" evləri küç
   expect(r.counts.wrongStreetFixed).toBe(2);
 });
 
-test('bölgə adı uyğun gəlmirsə tapılmır', async () => {
-  await expect(renumberStreet({ street: 'Aydın Muradov', area: 'Qax' })).rejects.toMatchObject({ code: 'STREET_NOT_FOUND' });
+test('bölgə adı uyğun gəlmirsə: tapılmır, xəta yox — təklif siyahısı', async () => {
+  const r = await renumberStreet({ street: 'Aydın Muradov', area: 'Qax' });
+  expect(r.notFound).toBe(true);
+  expect(Array.isArray(r.suggestions)).toBe(true);
+});
+
+test('səhv yazılış: oxşar adlar təklif olunur (ev sayı ilə)', async () => {
+  const r = await renumberStreet({ street: 'Aydin Muradof kucesi' });
+  expect(r.notFound).toBe(true);
+  const s = r.suggestions.find((x) => x.name === 'Aydın Muradov küçəsi');
+  expect(s).toBeTruthy();
+  expect(s.houses).toBe(3);
+});
+
+test('küçə xəritədə çəkilib: ad bazada olmasa da evlər nömrələnir, ilk nöqtədən başlayır', async () => {
+  const r = await renumberStreet({ street: 'Yeni küçə', line: [pt(160, 0), pt(0, 0)], scheme: 'sequential' });
+  expect(r.notFound).toBeUndefined();
+  expect(r.street.drawn).toBe(true);
+  // Şərqdən (160 m) qərbə: a3(140), z2(90), z1(80), a2(30), a1(20) — hamısı avtomatik nömrələnmir: a1/a2 admin
+  expect(r.houses.map((h) => h.id)).toEqual(['a3', 'z2', 'z1']);
+  expect(r.houses.map((h) => h.newNumber)).toEqual(['1', '2', '3']);
 });

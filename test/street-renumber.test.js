@@ -70,6 +70,11 @@ jest.mock('../src/models', () => {
   };
 });
 jest.mock('../src/services/houseAdmin.service', () => ({ settlementName: jest.fn(async () => ['Zilban', 'Zaqatala']) }));
+jest.mock('../src/services/osmStreetImport.service', () => ({
+  TOTAL_BUDGET_MS: 1000,
+  importStreetFromOsm: jest.fn(async () => ({ ways: 0, places: 0 })),
+  importBuildingsAlong: jest.fn(async () => 0),
+}));
 jest.mock('../src/services/knownPlace.service', () => ({ forgetHouseTileAt: jest.fn(), clearSearchCache: jest.fn() }));
 
 const { renumberStreet, coreTokens } = require('../src/services/streetRenumber.service');
@@ -122,7 +127,8 @@ describe('küçəni nömrələ', () => {
     expect(w).toMatchObject({ street: 'Aydın Muradov küçəsi', houseNumber: '3', name: 'Aydın Muradov küçəsi 3', estimated: false, edited: true });
   });
 
-  test('küçə tapılmadı', async () => {
-    await expect(renumberStreet({ street: 'Olmayan küçə' })).rejects.toMatchObject({ code: 'STREET_NOT_FOUND' });
+  test('küçə tapılmadı: xəta yox, notFound + təkliflər', async () => {
+    const r = await renumberStreet({ street: 'Olmayan küçə' });
+    expect(r.notFound).toBe(true);
   });
 });

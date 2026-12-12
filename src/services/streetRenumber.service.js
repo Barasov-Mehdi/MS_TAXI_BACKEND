@@ -20,6 +20,7 @@ const { AppError } = require('../utils/errors');
 const { normalizeText, tokensOf, escapeRegex } = require('../utils/placeText');
 const knownPlaces = require('./knownPlace.service');
 const { settlementName } = require('./houseAdmin.service');
+const osmImport = require('./osmStreetImport.service');
 
 const DEFAULT_MAX_M = 70; // evin küçə xəttindən ən çox məsafəsi (həyətin dərinliyi daxil)
 const MAX_MAX_M = 200;
@@ -70,16 +71,76 @@ function azRegex(word) {
 
 const groupKey = (l) => `${normalizeText(l.name)}|${normalizeText(l.address || '')}`;
 
+/**
+ * Küçə tapılmayanda: bazadakı OXŞAR küçə adları (OSM xətləri + evlərdə yazılmış adlar) — admin birini seçir.
+ * Ən azı bir söz uyğun gəlməlidir ("Muradov" → "A.Muradov küç.", "Aydın Muradov ev").
+ */
+async function suggestStreets(street, area) {
+  const core = coreTokens(street).filter((w) => w.length >= 3);
+  if (!core.length) return [];
+  const settlements = await settlementsNamed(area);
+  const ors = core.map((w) => azRegex(w.slice(0, 4)));
+  const re = { $regex: ors.join('|'), $options: 'i' };
+  const [lines, houses] = await Promise.all([
+    StreetLine.find({ name: re }).select('name address geometry').limit(3000).lean().catch(() => []),
+    KnownPlace.find({ active: true, kind: { $in: ['address', 'poi'] }, $or: [{ street: re }, { name: re }] })
+      .select('street name address location')
+      .limit(20000)
+      .lean()
+      .catch(() => []),
+  ]);
+  const score = (name) => {
+    const have = coreTokens(name);
+    return core.filter((w) => have.some((h) => wordMatches(w.slice(0, Math.max(3, w.length - 2)), h))).length;
+  };
+  const best = new Map();
+  const add = (name, address, coords, kind) => {
+    const sc = score(name);
+    if (!sc) return;
+    if (area && !inArea(area, settlements, { name, address }, coords)) return;
+    const k = normalizeText(name);
+    const cur = best.get(k) || { name, address: address || '', houses: 0, osm: false, score: sc, lat: coords[0][1], lng: coords[0][0] };
+    if (kind === 'osm') cur.osm = true;
+    else cur.houses += 1;
+    best.set(k, cur);
+  };
+  lines.forEach((l) => add(l.name, l.address, l.geometry.coordinates, 'osm'));
+  houses.forEach((h) => {
+    const st = streetOf(h);
+    if (st && h.location) add(st, h.address, [h.location.coordinates], 'house');
+  });
+  return [...best.values()]
+    .sort((a, b) => b.score - a.score || b.houses - a.houses)
+    .slice(0, 12)
+    .map(({ score: _s, ...rest }) => rest);
+}
+
+/** Admin xəritədə küçəni özü çəkib: [[lng, lat], ...] (2–300 nöqtə). Yanlışdırsa null. */
+function drawnLine(line) {
+  if (!Array.isArray(line) || line.length < 2 || line.length > 300) return null;
+  const pts = line.map((p) => (Array.isArray(p) ? [Number(p[0]), Number(p[1])] : [Number(p && p.lng), Number(p && p.lat)]));
+  const ok = pts.every(([lng, lat]) => Number.isFinite(lng) && Number.isFinite(lat) && lng >= 44 && lng <= 51 && lat >= 38 && lat <= 42.5);
+  return ok ? pts : null;
+}
+
 /** Ada (və bölgəyə) uyğun küçələr, ad + ünvan üzrə qruplaşdırılmış. */
 // Bölgə adı ünvan mətnində yoxdursa (OSM-də küçənin ünvanı "Zaqatala", admin "Zilban" yazıb) — yaxınlıq ilə
 const AREA_NEAR_M = { village: 4000, district: 4000, city: 15000 };
-const HOUSE_CLUSTER_M = 350; // eyni adlı küçənin evləri bu məsafədə birləşir (başqa kənddəki eyni ad ayrı qalır)
+const HOUSE_CLUSTER_M = 800; // eyni adlı küçənin evləri bu məsafədə birləşir (başqa kənddəki eyni ad ayrı qalır)
 const CENTERLINE_STEP_M = 25;
 
 const metersBetween = ([lng1, lat1], [lng2, lat2]) => {
   const kx = 111320 * Math.cos((((lat1 + lat2) / 2) * Math.PI) / 180);
   return Math.hypot((lng1 - lng2) * kx, (lat1 - lat2) * 110540);
 };
+
+/** Evin küçəsi: "street" sahəsi, yoxdursa adın sonundakı nömrə atılmış hissəsi ("Aydın Muradov küçəsi 5" → küçə). */
+function streetOf(h) {
+  if (h.street) return h.street;
+  const tail = String(h.name || '').split(', ').pop().trim();
+  const m = /^(.*\S)\s+(?:ev\s+)?\d+[A-Za-zƏəÇçŞşÖöÜüĞğİı]?(?:[/-]\d+[A-Za-z]?)?$/i.exec(tail);
+  return m ? m[1].trim() : '';
+}
 
 /** Admin-in yazdığı bölgə adına uyğun yaşayış məntəqələri (kənd / qəsəbə / şəhər) — nöqtələri ilə. */
 async function settlementsNamed(area) {
@@ -116,18 +177,18 @@ function inArea(area, settlements, textItem, coords) {
  */
 async function groupsFromHouses(core, area, settlements) {
   const longest = [...core].sort((x, y) => y.length - x.length)[0];
-  const rows = await KnownPlace.find({
-    active: true,
-    kind: 'address',
-    street: { $regex: azRegex(longest.slice(0, 5)), $options: 'i' },
-  })
-    .select('street address location')
+  const re = { $regex: azRegex(longest.slice(0, 5)), $options: 'i' };
+  // Küçə adı "street" sahəsində, köhnə OSM evlərində isə yalnız adda ola bilər ("Aydın Muradov küçəsi 5")
+  const rows = await KnownPlace.find({ active: true, kind: { $in: ['address', 'poi'] }, $or: [{ street: re }, { name: re }] })
+    .select('street name address location')
     .limit(20000)
     .lean();
-  const list = rows.filter(
-    (h) => h.location && Array.isArray(h.location.coordinates) && nameMatches(core, h.street) &&
-      inArea(area, settlements, { name: h.street, address: h.address }, [h.location.coordinates])
-  );
+  const list = rows
+    .map((h) => ({ ...h, street: streetOf(h) }))
+    .filter(
+      (h) => h.location && Array.isArray(h.location.coordinates) && h.street && nameMatches(core, h.street) &&
+        inArea(area, settlements, { name: h.street, address: h.address }, [h.location.coordinates])
+    );
   if (list.length < 2) return [];
 
   // Yaxın evlər bir küçəyə birləşir (başqa kənddə eyni adlı küçə ayrı qrup olur)
@@ -390,14 +451,56 @@ function cleanOptions(body) {
  */
 async function renumberStreet(body) {
   const o = cleanOptions(body || {});
-  const groups = await findStreetGroups(o.street, o.area);
+  // Admin küçəni xəritədə özü çəkibsə — OSM / evlərdəki ad lazım deyil, xətt birbaşa istifadə olunur
+  const drawn = drawnLine(body && body.line);
+  // OSM-dən canlı yükləmə üçün ümumi vaxt (Heroku sorğunu 30 san-də kəsir)
+  const deadline = Date.now() + osmImport.TOTAL_BUDGET_MS;
+  let osmNote = null;
+  let groups = drawn
+    ? [{ key: 'drawn', name: o.street, address: o.area, drawn: true, lines: [{ name: o.street, address: o.area, geometry: { type: 'LineString', coordinates: drawn } }] }]
+    : await findStreetGroups(o.street, o.area);
+  if (!groups.length && !drawn) {
+    // Bazada yoxdur: küçə (və kənd) OpenStreetMap-dən canlı yüklənir, sonra yenidən axtarılır
+    let imp;
+    try {
+      imp = await osmImport.importStreetFromOsm({
+        streetCore: coreTokens(o.street),
+        areaCore: o.area ? coreTokens(o.area) : [],
+        nameMatches,
+        deadline,
+      });
+    } catch (e) {
+      // OSM serveri cavab vermədi: admin yenə də oxşar adları görür və ya küçəni çəkə bilir
+      return {
+        needChoice: false,
+        notFound: true,
+        message: `${e.message || 'OpenStreetMap serveri cavab vermədi'}. Küçəni xəritədə özünüz də çəkə bilərsiniz.`,
+        suggestions: await suggestStreets(o.street, o.area).catch(() => []),
+      };
+    }
+    if (imp.placeNotFound) {
+      return {
+        needChoice: false,
+        notFound: true,
+        message: `"${o.area}" adlı kənd / şəhər OpenStreetMap-də tapılmadı. Adı yoxlayın (məs. Zilban, Zaqatala) və ya bölgə sahəsini boş buraxın.`,
+        suggestions: [],
+      };
+    }
+    if (imp.ways) {
+      osmNote = `OpenStreetMap-dən yükləndi: ${imp.ways} küçə parçası`;
+      groups = await findStreetGroups(o.street, o.area);
+    }
+  }
   if (!groups.length) {
-    throw new AppError(
-      'STREET_NOT_FOUND',
-      'Bu adda küçə tapılmadı: nə xəritə bazasında (OSM), nə də bu adla yazılmış evlərdə. ' +
-        'Əvvəl "Ev əlavə et" rejimində bu küçədən ən azı 2 evi düzgün adla yazın, sonra yenidən cəhd edin',
-      404
-    );
+    // Xəta yox, cavab: oxşar adlar + "xəritədə çəkin" təklifi (panel göstərir)
+    return {
+      needChoice: false,
+      notFound: true,
+      message:
+        'Bu adda küçə nə bazada, nə də OpenStreetMap-də tapılmadı. Aşağıdakı oxşar adlardan birini seçin və ya küçəni xəritədə çəkin ' +
+        '(OSM-də kənd küçələrinin çoxunun adı yoxdur).',
+      suggestions: await suggestStreets(o.street, o.area).catch(() => []),
+    };
   }
   let group = o.key ? groups.find((g) => g.key === o.key) : null;
   if (!group) {
@@ -445,17 +548,38 @@ async function renumberStreet(body) {
   const lng0 = (minLng + maxLng) / 2;
   const P = projector(lat0, lng0);
 
-  const [houses, otherLines, area] = await Promise.all([
+  const loadHouses = () =>
     KnownPlace.find({ active: true, kind: 'address', location: { $geoWithin: { $geometry: box } } })
       .select('name address street houseNumber location source estimated edited kind tokens')
       .limit(HOUSE_LIMIT)
-      .lean(),
+      .lean();
+  let [houses, otherLines, area] = await Promise.all([
+    loadHouses(),
     StreetLine.find({ geometry: { $geoIntersects: { $geometry: box } } })
       .select('name address geometry')
       .limit(5000)
       .lean(),
     settlementName({ lat: lat0, lng: lng0 }).catch(() => []),
   ]);
+  if (!houses.length) {
+    // Küçənin yanında ev yoxdur (baza boşdur): binalar OpenStreetMap-dən yüklənir
+    let n = 0;
+    try {
+      n = await osmImport.importBuildingsAlong({
+        lines: group.lines.map((l) => l.geometry.coordinates),
+        radiusM: o.maxDistanceM,
+        streetName: group.name,
+        address: [group.address, o.area].filter(Boolean)[0] || '',
+        deadline: Math.max(deadline, Date.now() + 6000),
+      });
+    } catch (e) {
+      osmNote = `Binalar OpenStreetMap-dən yüklənmədi: ${e.message}`;
+    }
+    if (n) {
+      osmNote = `${osmNote ? `${osmNote}, ` : 'OpenStreetMap-dən yükləndi: '}${n} bina`;
+      houses = await loadHouses();
+    }
+  }
   if (houses.length >= HOUSE_LIMIT) {
     throw new AppError('AREA_TOO_LARGE', 'Ərazidə çox ev var — kənd / şəhər adını da yazın', 400);
   }
@@ -469,7 +593,12 @@ async function renumberStreet(body) {
     .select('location')
     .lean()
     .catch(() => null);
-  const startXY = settlement ? P.xy(settlement.location.coordinates) : P.xy([minLng, minLat]);
+  // Çəkilmiş küçədə nömrələr admin-in İLK klik etdiyi ucdan başlayır
+  const startXY = group.drawn
+    ? P.xy(group.lines[0].geometry.coordinates[0])
+    : settlement
+      ? P.xy(settlement.location.coordinates)
+      : P.xy([minLng, minLat]);
   const chains = mergeChains(group.lines.map((l) => l.geometry.coordinates.map(P.xy)));
   let { chains: ordered, total } = orderChains(chains, startXY);
   if (o.reverse) {
@@ -553,7 +682,7 @@ async function renumberStreet(body) {
   const result = {
     needChoice: false,
     // fromHouses: küçə OSM-də yoxdur, xətti bu adla yazılmış evlərdən qurulub (panel xəbərdarlıq göstərir)
-    street: { key: group.key, name: streetName, address: group.address, lengthM: Math.round(total), fromHouses: !!group.fromHouses },
+    street: { key: group.key, name: streetName, address: group.address, lengthM: Math.round(total), fromHouses: !!group.fromHouses, drawn: !!group.drawn },
     line: group.lines.map((l) => l.geometry.coordinates),
     counts: {
       total: take.length,
@@ -581,6 +710,8 @@ async function renumberStreet(body) {
       source: r.source,
     })),
     applied: false,
+    // Bu sorğuda OSM-dən nə yükləndi (panel göstərir)
+    osmNote,
   };
   if (!o.apply || !take.length) return result;
 
@@ -615,4 +746,4 @@ async function renumberStreet(body) {
   return { ...result, applied: true };
 }
 
-module.exports = { renumberStreet, findStreetGroups, coreTokens, mergeChains, orderChains, projectOnChains };
+module.exports = { renumberStreet, findStreetGroups, suggestStreets, streetOf, coreTokens, mergeChains, orderChains, projectOnChains };
