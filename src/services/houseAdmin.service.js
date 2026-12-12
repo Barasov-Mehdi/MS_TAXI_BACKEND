@@ -357,26 +357,92 @@ async function confirmHouses(body) {
   return { confirmed: rows.length };
 }
 
+// Azərbaycan hərflərinə həssas olmayan axtarış ("Hezi" ↔ "Həzi", "kuc" ↔ "küç")
+const AZ_CLASS = { a: 'aAəƏ', e: 'eEəƏ', i: 'iIıİ', o: 'oOöÖ', u: 'uUüÜ', s: 'sSşŞ', c: 'cCçÇ', g: 'gGğĞ' };
+function azContains(text) {
+  const norm = normalizeText(text).slice(0, 60);
+  if (!norm) return null;
+  return [...norm].map((ch) => (ch === ' ' ? '[\\s.,-]+' : AZ_CLASS[ch] ? `[${AZ_CLASS[ch]}]` : escapeRegex(ch))).join('');
+}
+
+const tri = (v) => (v === true || v === 'yes' ? true : v === false || v === 'no' ? false : null);
+
 /**
- * Gizlədilmiş (active: false) evləri BİRDƏFƏLİK silmək.
- *  - scope 'box': sahə (minLat/minLng/maxLat/maxLng, ~13 km-ə qədər) — panelin görünən sahəsi
- *  - scope 'all': bütün baza (yalnız baş admin — route yoxlayır)
- *  - apply: false → yalnız say (silinmir)
- * Qeyd: OSM / avtomatik ev silinəndən sonra təkrar idxal (import-osm, import-houses-auto, küçə OSM yükləməsi) onu
- * yenidən gətirə bilər — gizli saxlamaq bunun qarşısını alırdı.
+ * Ev filtri (panel → "Evləri filtrlə və sil"):
+ *  state:    'hidden' (active: false, standart) | 'visible' | 'any'
+ *  source:   'auto' | 'osm' | 'admin' | ''  (hamısı)
+ *  origin:   'ms' — Microsoft bina konturları (osmId "auto:ms-…") | 'osm' — OSM binaları | ''
+ *  street:   küçə adında (və ya evin adında) olan mətn — "Həzi Aslanov"
+ *  address:  alt sətirdə (kənd / rayon) olan mətn — "Zaqatala"
+ *  edited / estimated: true | false | null (fərq etmir)
  */
-async function purgeInactive({ scope, box, apply } = {}) {
-  const filter = { active: false, kind: 'address' };
+function houseFilter(f = {}) {
+  const q = { kind: 'address' };
+  const state = f.state === 'visible' || f.state === 'any' ? f.state : 'hidden';
+  if (state === 'hidden') q.active = false;
+  if (state === 'visible') q.active = { $ne: false };
+  if (['auto', 'osm', 'admin'].includes(f.source)) q.source = f.source;
+  if (f.origin === 'ms') q.osmId = { $regex: '^auto:ms-' };
+  if (f.origin === 'osm') q.osmId = { $regex: '^(osm:|auto:[wnr][0-9]|[wnr][0-9])' };
+  const and = [];
+  const st = azContains(f.street || '');
+  if (st) and.push({ $or: [{ street: { $regex: st, $options: 'i' } }, { name: { $regex: st, $options: 'i' } }] });
+  const ad = azContains(f.address || '');
+  if (ad) q.address = { $regex: ad, $options: 'i' };
+  const ed = tri(f.edited);
+  if (ed !== null) q.edited = ed ? true : { $ne: true };
+  const es = tri(f.estimated);
+  if (es !== null) q.estimated = es ? true : { $ne: true };
+  if (and.length) q.$and = and;
+  return { q, state };
+}
+
+/**
+ * Filtrə uyğun evləri saymaq / BİRDƏFƏLİK silmək.
+ *  scope 'box' — sahə (minLat/minLng/maxLat/maxLng, ~13 km-ə qədər), 'all' — bütün baza (route: yalnız baş admin)
+ *  apply false → say + nümunə (ilk 30), heç nə silinmir
+ * Qeyd: OSM / avtomatik ev silinəndən sonra təkrar idxal onu yenidən gətirə bilər (gizli saxlamaq bunun qarşısını alırdı).
+ */
+async function purgeHouses({ scope, box, filters, apply } = {}) {
+  const { q, state } = houseFilter(filters || {});
   if (scope !== 'all') {
     const b = parseBox(box || {});
-    filter.location = { $geoWithin: { $geometry: polygonOf(b) } };
+    q.location = { $geoWithin: { $geometry: polygonOf(b) } };
   }
-  const count = await KnownPlace.countDocuments(filter);
-  if (!apply || !count) return { count, deleted: 0 };
-  const r = await KnownPlace.deleteMany(filter);
+  const [count, sample] = await Promise.all([
+    KnownPlace.countDocuments(q),
+    apply
+      ? Promise.resolve([])
+      : KnownPlace.find(q).select('name address street houseNumber source active edited estimated osmId location').limit(30).lean(),
+  ]);
+  if (!apply || !count) {
+    return {
+      count,
+      deleted: 0,
+      state,
+      sample: (sample || []).map((p) => ({
+        id: String(p._id),
+        name: p.name,
+        address: p.address || '',
+        source: p.source,
+        active: p.active !== false,
+        edited: !!p.edited,
+        osmId: p.osmId || '',
+        lat: p.location && p.location.coordinates ? p.location.coordinates[1] : null,
+        lng: p.location && p.location.coordinates ? p.location.coordinates[0] : null,
+      })),
+    };
+  }
+  const r = await KnownPlace.deleteMany(q);
   knownPlaces.clearHouseCache();
   knownPlaces.clearSearchCache();
-  return { count, deleted: r.deletedCount || 0 };
+  return { count, deleted: r.deletedCount || 0, state };
+}
+
+/** Köhnə API: yalnız gizli evlər (filtrsiz). */
+async function purgeInactive({ scope, box, apply } = {}) {
+  const r = await purgeHouses({ scope, box, apply, filters: { state: 'hidden' } });
+  return { count: r.count, deleted: r.deleted };
 }
 
 /** Tək gizli evi birdəfəlik silmək (aktiv evə icazə yoxdur — əvvəl gizlədilməlidir). */
@@ -391,4 +457,4 @@ async function removeInactiveHouse(id) {
   return { id, deleted: true };
 }
 
-module.exports = { purgeInactive, removeInactiveHouse, housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };
+module.exports = { purgeHouses, houseFilter, purgeInactive, removeInactiveHouse, housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };

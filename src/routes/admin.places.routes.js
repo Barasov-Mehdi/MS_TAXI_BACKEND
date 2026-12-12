@@ -15,6 +15,7 @@
  *  PATCH  /admin/known-places/houses/:id   { street?, houseNumber?, lat?, lng?, active? }
  *  POST   /admin/known-places/houses/confirm { ids: [...] }   avtomatik (təxmini) evləri toplu təsdiqlə (maks 500)
  *  POST   /admin/known-places/houses/purge-inactive { scope: 'box'|'all', box?, apply? }  gizli evləri say / birdəfəlik sil
+ *  POST   /admin/known-places/houses/purge  { scope, box?, filters, apply? }  filtrə görə say / birdəfəlik sil
  *  DELETE /admin/known-places/houses/:id/permanent   tək gizli evi birdəfəlik sil
  *  POST   /admin/known-places/streets/renumber  küçə boyu bütün evləri nömrələ (önbaxış / tətbiq):
  *           { street, area?, key?, scheme?: 'odd-even'|'sequential', start?, reverse?, swapSides?,
@@ -160,6 +161,26 @@ router.post('/houses/purge-inactive', async (req, res, next) => {
     const r = await run();
     if (r.deleted) audit(req, 'HOUSES_PURGE_INACTIVE', null, { scope, box: body.box, deleted: r.deleted });
     return ok(res, r);
+  } catch (e) { return next(e); }
+});
+
+// Filtrlə və sil: { scope: 'box'|'all', box?, filters: {state, source, origin, street, address, edited, estimated}, apply? }
+// Bütün baza və ya GÖRÜNƏN (aktiv) evlərin silinməsi — yalnız baş admin.
+router.post('/houses/purge', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const scope = body.scope === 'all' ? 'all' : 'box';
+    const filters = body.filters || {};
+    const risky = scope === 'all' || (filters.state && filters.state !== 'hidden');
+    const run = async () => {
+      const r = await houses.purgeHouses({ scope, box: body.box, filters, apply: body.apply === true });
+      if (r.deleted) audit(req, 'HOUSES_PURGE', null, { scope, box: scope === 'box' ? body.box : undefined, filters, deleted: r.deleted });
+      ok(res, r);
+    };
+    if (risky) {
+      return requireSuperAdmin(req, res, (err) => (err ? next(err) : run().catch(next)));
+    }
+    return await run();
   } catch (e) { return next(e); }
 });
 
