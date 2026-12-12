@@ -119,6 +119,20 @@ describe('küçəni nömrələ', () => {
     expect(Number(h.n1.newNumber)).toBeGreaterThan(Number(h.n3.newNumber));
   });
 
+  test('işarəsi götürülən evlər nömrələnmir və yazılmır, qalanlar ardıcıl nömrələnir', async () => {
+    const r = await renumberStreet({ street: 'Aydın Muradov küçəsi', excludeIds: ['n2'] });
+    const h = byId(r);
+    expect(h.n2).toBeUndefined();
+    expect(r.excluded.map((x) => x.id)).toEqual(['n2']);
+    expect(r.counts.excluded).toBe(1);
+    // Şimal: n1 = 1, n3 = 3 (n2 çıxarıldı — boşluq qalmır)
+    expect([h.n1.newNumber, h.n3.newNumber]).toEqual(['1', '3']);
+    const a = await renumberStreet({ street: 'Aydın Muradov küçəsi', excludeIds: ['n2'], apply: true });
+    expect(a.applied).toBe(true);
+    expect(mockWrites.map((op) => op.updateOne.filter._id)).not.toContain('n2');
+    expect(mockWrites).toHaveLength(4);
+  });
+
   test('tətbiq: bazaya yazılır, ev təsdiqlənmiş olur', async () => {
     const r = await renumberStreet({ street: 'Aydın Muradov küçəsi', apply: true });
     expect(r.applied).toBe(true);

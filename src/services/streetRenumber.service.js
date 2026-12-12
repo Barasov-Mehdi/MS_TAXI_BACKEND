@@ -439,6 +439,8 @@ function cleanOptions(body) {
     reverse: !!body.reverse,
     swapSides: !!body.swapSides,
     includeManual: !!body.includeManual,
+    // Admin önbaxışda işarəni götürdüyü evlər: nömrələnmir, bazaya yazılmır (qalanlar ardıcıl nömrələnir)
+    exclude: new Set((Array.isArray(body.excludeIds) ? body.excludeIds : []).slice(0, 20000).map(String)),
     apply: body.apply === true,
   };
 }
@@ -616,6 +618,7 @@ async function renumberStreet(body) {
   // ---- Evlərin seçimi
   const take = [];
   const kept = [];
+  const excluded = [];
   const reserved = new Set();
   houses.forEach((h) => {
     if (!h.location || !Array.isArray(h.location.coordinates)) return;
@@ -636,6 +639,11 @@ async function renumberStreet(body) {
       distanceM: Math.round(pr.d),
       doc: h,
     };
+    if (o.exclude.has(row.id)) {
+      // İşarəsi götürülüb: toxunulmur, nömrə tutmur
+      excluded.push(row);
+      return;
+    }
     if (o.includeManual || isAutoEditable(h)) {
       take.push(row);
     } else {
@@ -688,6 +696,7 @@ async function renumberStreet(body) {
       total: take.length,
       changed: changedRows.length,
       kept: kept.length,
+      excluded: excluded.length,
       wrongStreetFixed: take.filter((r) => normalizeText(r.oldStreet) !== wantStreet).length,
     },
     houses: take.slice(0, PREVIEW_LIMIT).map((r) => ({
@@ -699,6 +708,7 @@ async function renumberStreet(body) {
       newNumber: r.newNumber,
       side: r.side,
       distanceM: r.distanceM,
+      along: Math.round(r.along),
       changed: r.newNumber !== r.oldNumber || normalizeText(r.oldStreet) !== wantStreet,
     })),
     kept: kept.slice(0, PREVIEW_LIMIT).map((r) => ({
@@ -708,6 +718,15 @@ async function renumberStreet(body) {
       street: r.oldStreet,
       houseNumber: r.oldNumber,
       source: r.source,
+    })),
+    // İşarəsi götürülmüş evlər (xəritədə boz göstərilir, yenidən işarələmək olar)
+    excluded: excluded.slice(0, PREVIEW_LIMIT).map((r) => ({
+      id: r.id,
+      lat: r.lat,
+      lng: r.lng,
+      oldStreet: r.oldStreet,
+      oldNumber: r.oldNumber,
+      along: Math.round(r.along),
     })),
     applied: false,
     // Bu sorğuda OSM-dən nə yükləndi (panel göstərir)
