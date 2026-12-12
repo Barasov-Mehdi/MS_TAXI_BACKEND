@@ -14,6 +14,9 @@
  *  POST   /admin/known-places/houses       { street, houseNumber, lat, lng }   yeni ev (409 HOUSE_EXISTS — təkrar)
  *  PATCH  /admin/known-places/houses/:id   { street?, houseNumber?, lat?, lng?, active? }
  *  POST   /admin/known-places/houses/confirm { ids: [...] }   avtomatik (təxmini) evləri toplu təsdiqlə (maks 500)
+ *  POST   /admin/known-places/streets/renumber  küçə boyu bütün evləri nömrələ (önbaxış / tətbiq):
+ *           { street, area?, key?, scheme?: 'odd-even'|'sequential', start?, reverse?, swapSides?,
+ *             maxDistanceM?, includeManual?, apply? }
  *  Silmək: DELETE /admin/known-places/:id
  *
  *  "Ünvan təmizliyi" (yalnız baş admin; bax services/placeCleanup.service.js):
@@ -34,6 +37,7 @@ const { ok, AppError } = require('../utils/errors');
 const { AuditLog } = require('../models');
 const knownPlaces = require('../services/knownPlace.service');
 const houses = require('../services/houseAdmin.service');
+const streetRenumber = require('../services/streetRenumber.service');
 const cleanup = require('../services/placeCleanup.service');
 const { requireSuperAdmin } = require('../middleware/adminScope');
 
@@ -130,6 +134,23 @@ router.post('/houses/confirm', async (req, res, next) => {
   try {
     const r = await houses.confirmHouses(req.body || {});
     audit(req, 'HOUSE_CONFIRM', null, { count: r.confirmed });
+    ok(res, r);
+  } catch (e) { next(e); }
+});
+
+// Küçəni nömrələ: apply=false → önbaxış (heç nə yazılmır), apply=true → bazaya yazılır (audit jurnalına düşür)
+router.post('/streets/renumber', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const r = await streetRenumber.renumberStreet(body);
+    if (r.applied) {
+      audit(req, 'STREET_RENUMBER', null, {
+        street: r.street && r.street.name,
+        area: body.area || '',
+        changed: r.counts.changed,
+        total: r.counts.total,
+      });
+    }
     ok(res, r);
   } catch (e) { next(e); }
 });

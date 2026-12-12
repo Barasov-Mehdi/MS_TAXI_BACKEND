@@ -357,4 +357,4 @@ async function confirmHouses(body) {
   return { confirmed: rows.length };
 }
 
-module.exports = { housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG };
+module.exports = { housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };

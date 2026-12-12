@@ -10,8 +10,8 @@
  *
  * Qaydalar:
  *   - 30 m²-dən kiçik tikililər (tövlə, anbar, qaraj) və yaşayış məntəqəsindən kənar binalar atılır
- *   - kənd: ən yaxın yaşayış məntəqəsi; küçə: 60 m-ə qədər ən yaxın yol — o yolun ADI varsa (adsız döngədəki evə
- *     yaxındakı başqa küçənin adı verilmir)
+ *   - kənd: ən yaxın yaşayış məntəqəsi; küçə: 60 m-ə qədər ən yaxın yol — o yolun ADI varsa. Ən yaxın yol adsızdırsa
+ *     (həyət cığırı), adlı küçə ondan ən çox 25 m uzaqdırsa (--unnamed-slack) ev həmin küçəyə aid edilir
  *   - nömrə: küçə boyu, kənd mərkəzinə yaxın başdan; bir tərəf tək (1, 3, 5…), o biri cüt (2, 4, 6…);
  *     küçəsi tapılmayanda kənd üzrə ("Car kəndi, ev 17")
  *   - Nömrələr TƏXMİNİDİR (rəsmi deyil): source: 'auto', estimated: true
@@ -128,9 +128,15 @@ allRoads.forEach(st => {
   });
 });
 
+// Ən yaxın yol adsızdırsa (həyətə gedən cığır, servis yolu), amma ADLI küçə ondan ən çox bu qədər uzaqdırsa — ev
+// adlı küçəyə aid edilir. Əvvəl belə ev küçəsiz qalırdı və "Zilban kəndi, ev 17" yazılırdı, halbuki qonşu ev
+// düzgün "Aydın Muradov küçəsi" idi.
+const UNNAMED_SLACK_M = Number(arg('--unnamed-slack', 25));
+
 function nearestStreet(c) {
   const cand = grid.get(key(Math.floor(c[0] / CELL), Math.floor(c[1] / CELL))) || [];
   let best = null;
+  let bestNamed = null;
   for (const [id, i] of cand) {
     const {pts, cum} = streets[id];
     const a = pts[i];
@@ -143,13 +149,18 @@ function nearestStreet(c) {
     const qx = a[0] + t * vx;
     const qy = a[1] + t * vy;
     const d = Math.hypot(c[0] - qx, c[1] - qy);
-    if (d <= STREET_MAX_M && (!best || d < best.d - 0.01)) {
+    if (d > STREET_MAX_M) continue;
+    const better = cur => !cur || d < cur.d - 0.01;
+    if (better(best) || (streets[id].name && better(bestNamed))) {
       const cross = vx * (c[1] - a[1]) - vy * (c[0] - a[0]);
-      best = {d, name: streets[id].name, line: id, along: cum[i] + t * Math.sqrt(len2), side: cross > 0 ? 'L' : 'R'};
+      const hit = {d, name: streets[id].name, line: id, along: cum[i] + t * Math.sqrt(len2), side: cross > 0 ? 'L' : 'R'};
+      if (better(best)) best = hit;
+      if (hit.name && better(bestNamed)) bestNamed = hit;
     }
   }
-  // Ən yaxın yol adsızdırsa — küçə bilinmir (ev kənd üzrə nömrələnir)
-  return best && best.name ? best : null;
+  if (best && best.name) return best;
+  // Ən yaxın yol adsızdır: adlı küçə də yaxındırsa onun adı verilir; yoxdursa ev kənd üzrə nömrələnir
+  return bestNamed && best && bestNamed.d <= best.d + UNNAMED_SLACK_M ? bestNamed : null;
 }
 
 // ------------------------------------------------------------------ kəndlər
