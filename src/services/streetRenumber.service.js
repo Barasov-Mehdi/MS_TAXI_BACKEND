@@ -71,26 +71,171 @@ function azRegex(word) {
 const groupKey = (l) => `${normalizeText(l.name)}|${normalizeText(l.address || '')}`;
 
 /** Ada (və bölgəyə) uyğun küçələr, ad + ünvan üzrə qruplaşdırılmış. */
+// Bölgə adı ünvan mətnində yoxdursa (OSM-də küçənin ünvanı "Zaqatala", admin "Zilban" yazıb) — yaxınlıq ilə
+const AREA_NEAR_M = { village: 4000, district: 4000, city: 15000 };
+const HOUSE_CLUSTER_M = 350; // eyni adlı küçənin evləri bu məsafədə birləşir (başqa kənddəki eyni ad ayrı qalır)
+const CENTERLINE_STEP_M = 25;
+
+const metersBetween = ([lng1, lat1], [lng2, lat2]) => {
+  const kx = 111320 * Math.cos((((lat1 + lat2) / 2) * Math.PI) / 180);
+  return Math.hypot((lng1 - lng2) * kx, (lat1 - lat2) * 110540);
+};
+
+/** Admin-in yazdığı bölgə adına uyğun yaşayış məntəqələri (kənd / qəsəbə / şəhər) — nöqtələri ilə. */
+async function settlementsNamed(area) {
+  if (!area) return [];
+  const core = coreTokens(area);
+  if (!core.length) return [];
+  const longest = [...core].sort((x, y) => y.length - x.length)[0];
+  const rows = await KnownPlace.find({
+    active: true,
+    kind: { $in: ['village', 'district', 'city'] },
+    name: { $regex: azRegex(longest.slice(0, 5)), $options: 'i' },
+  })
+    .select('name kind location')
+    .limit(50)
+    .lean()
+    .catch(() => []);
+  return rows.filter((r) => r.location && nameMatches(core, r.name));
+}
+
+/** Xətt / nöqtələr bölgəyə aiddirmi: ünvan mətnində bölgə adı var və ya bölgənin mərkəzinə yaxındır. */
+function inArea(area, settlements, textItem, coords) {
+  if (!area) return true;
+  if (areaMatches(area, textItem)) return true;
+  return settlements.some((st) => {
+    const max = AREA_NEAR_M[st.kind] || 4000;
+    return coords.some((c) => metersBetween(c, st.location.coordinates) <= max);
+  });
+}
+
+/**
+ * Küçə OSM-də YOXDURSA (kəndlərdə çox vaxt belədir — küçəni admin evləri əlavə edəndə özü yazıb): küçənin xətti
+ * həmin adla yazılmış evlərdən qurulur. Evlər küçə boyu sıralanır, hər 25 m-də iki tərəfin ortası götürülür →
+ * küçənin təxmini orta xətti. Sonrakı hesablama (yaxındakı bütün evlər, tək / cüt) eyni qalır.
+ */
+async function groupsFromHouses(core, area, settlements) {
+  const longest = [...core].sort((x, y) => y.length - x.length)[0];
+  const rows = await KnownPlace.find({
+    active: true,
+    kind: 'address',
+    street: { $regex: azRegex(longest.slice(0, 5)), $options: 'i' },
+  })
+    .select('street address location')
+    .limit(20000)
+    .lean();
+  const list = rows.filter(
+    (h) => h.location && Array.isArray(h.location.coordinates) && nameMatches(core, h.street) &&
+      inArea(area, settlements, { name: h.street, address: h.address }, [h.location.coordinates])
+  );
+  if (list.length < 2) return [];
+
+  // Yaxın evlər bir küçəyə birləşir (başqa kənddə eyni adlı küçə ayrı qrup olur)
+  const clusters = [];
+  const seen = new Set();
+  list.forEach((h, i) => {
+    if (seen.has(i)) return;
+    const cluster = [];
+    const stack = [i];
+    seen.add(i);
+    while (stack.length) {
+      const j = stack.pop();
+      cluster.push(list[j]);
+      list.forEach((o, k) => {
+        if (!seen.has(k) && metersBetween(list[j].location.coordinates, o.location.coordinates) <= HOUSE_CLUSTER_M) {
+          seen.add(k);
+          stack.push(k);
+        }
+      });
+    }
+    if (cluster.length >= 2) clusters.push(cluster);
+  });
+
+  return clusters.map((cl) => {
+    const pts = cl.map((h) => h.location.coordinates);
+    const lat0 = pts.reduce((sum, c) => sum + c[1], 0) / pts.length;
+    const lng0 = pts.reduce((sum, c) => sum + c[0], 0) / pts.length;
+    const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
+    const ky = 110540;
+    const xy = pts.map(([lng, lat]) => [(lng - lng0) * kx, (lat - lat0) * ky]);
+    // Əsas ox (PCA): küçənin ümumi istiqaməti
+    let sxx = 0;
+    let syy = 0;
+    let sxy = 0;
+    xy.forEach(([x, y]) => {
+      sxx += x * x;
+      syy += y * y;
+      sxy += x * y;
+    });
+    const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    const ux = Math.cos(ang);
+    const uy = Math.sin(ang);
+    const proj = xy.map(([x, y]) => ({ t: x * ux + y * uy, x, y })).sort((p, q) => p.t - q.t);
+    // Hər 25 m-lik hissədə nöqtələrin ortası (iki tərəfin ortası ≈ küçənin özü)
+    const buckets = new Map();
+    proj.forEach((p) => {
+      const k = Math.floor((p.t - proj[0].t) / CENTERLINE_STEP_M);
+      if (!buckets.has(k)) buckets.set(k, []);
+      buckets.get(k).push(p);
+    });
+    let line = [...buckets.keys()]
+      .sort((p, q) => p - q)
+      .map((k) => {
+        const b = buckets.get(k);
+        return [b.reduce((sum, p) => sum + p.x, 0) / b.length, b.reduce((sum, p) => sum + p.y, 0) / b.length];
+      });
+    // Xətt uclardan bir az uzadılır: kənardakı evlər də "ucda" yox, küçənin yanında sayılsın
+    const ext = 30;
+    if (line.length === 1) line = [[line[0][0] - ux * ext, line[0][1] - uy * ext], [line[0][0] + ux * ext, line[0][1] + uy * ext]];
+    else {
+      const [a, b] = [line[0], line[1]];
+      const [c, d] = [line[line.length - 2], line[line.length - 1]];
+      const la = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1;
+      const ld = Math.hypot(d[0] - c[0], d[1] - c[1]) || 1;
+      line = [[a[0] + ((a[0] - b[0]) / la) * ext, a[1] + ((a[1] - b[1]) / la) * ext], ...line, [d[0] + ((d[0] - c[0]) / ld) * ext, d[1] + ((d[1] - c[1]) / ld) * ext]];
+    }
+    const coords = line.map(([x, y]) => [+(x / kx + lng0).toFixed(7), +(y / ky + lat0).toFixed(7)]);
+    // Ən çox yazılan forma ("Aydın Muradov küçəsi" / "A. Muradov küç.")
+    const counts = new Map();
+    cl.forEach((h) => counts.set(h.street, (counts.get(h.street) || 0) + 1));
+    const name = [...counts.entries()].sort((p, q) => q[1] - p[1])[0][0];
+    const addr = (cl.find((h) => h.address) || {}).address || '';
+    const first = [...pts].sort((p, q) => p[0] - q[0] || p[1] - q[1])[0];
+    return {
+      key: `h:${normalizeText(name)}|${first[1].toFixed(3)},${first[0].toFixed(3)}`,
+      name,
+      address: addr,
+      fromHouses: true,
+      lines: [{ name, address: addr, geometry: { type: 'LineString', coordinates: coords } }],
+    };
+  });
+}
+
+/** Ada (və bölgəyə) uyğun küçələr, ad + ünvan üzrə qruplaşdırılmış. */
 async function findStreetGroups(street, area) {
   const core = coreTokens(street);
   if (!core.length || !core.some((w) => w.length >= 2)) {
     throw new AppError('VALIDATION_ERROR', 'Küçənin adını yazın (məs. Aydın Muradov küçəsi)', 400);
   }
+  const settlements = await settlementsNamed(area);
   // Ən uzun söz ilə ilkin süzgəc. Azərbaycan hərfləri fərqli yazıla bilər ("Aydin" ↔ "Aydın", "Seki" ↔ "Şəki"):
   // regex hər hərf üçün hər iki variantı qəbul edir, dəqiq uyğunluq sonra normallaşdırılmış adla yoxlanılır.
   const longest = [...core].sort((a, b) => b.length - a.length)[0];
   const rows = await StreetLine.find({ name: { $regex: azRegex(longest.slice(0, 5)), $options: 'i' } })
     .select('name address geometry')
     .limit(5000)
-    .lean();
-  const list = rows.filter((l) => nameMatches(core, l.name) && areaMatches(area, l));
+    .lean()
+    .catch(() => []);
+  const list = rows.filter((l) => nameMatches(core, l.name) && inArea(area, settlements, l, l.geometry.coordinates));
   const groups = new Map();
   list.forEach((l) => {
     const k = groupKey(l);
     if (!groups.has(k)) groups.set(k, { key: k, name: l.name, address: l.address || '', lines: [] });
     groups.get(k).lines.push(l);
   });
-  return [...groups.values()];
+  if (groups.size) return [...groups.values()];
+  // OSM-də yoxdur: küçə həmin adla yazılmış evlərdən qurulur
+  return groupsFromHouses(core, area, settlements);
 }
 
 // ------------------------------------------------------------------ həndəsə (lokal düz proyeksiya, metr)
@@ -249,7 +394,8 @@ async function renumberStreet(body) {
   if (!groups.length) {
     throw new AppError(
       'STREET_NOT_FOUND',
-      'Bu adda küçə xəritə bazasında tapılmadı. Adı yoxlayın və ya kənd / şəhər adını da yazın',
+      'Bu adda küçə tapılmadı: nə xəritə bazasında (OSM), nə də bu adla yazılmış evlərdə. ' +
+        'Əvvəl "Ev əlavə et" rejimində bu küçədən ən azı 2 evi düzgün adla yazın, sonra yenidən cəhd edin',
       404
     );
   }
@@ -406,7 +552,8 @@ async function renumberStreet(body) {
   const changedRows = take.filter((r) => r.newNumber !== r.oldNumber || normalizeText(r.oldStreet) !== wantStreet);
   const result = {
     needChoice: false,
-    street: { key: group.key, name: streetName, address: group.address, lengthM: Math.round(total) },
+    // fromHouses: küçə OSM-də yoxdur, xətti bu adla yazılmış evlərdən qurulub (panel xəbərdarlıq göstərir)
+    street: { key: group.key, name: streetName, address: group.address, lengthM: Math.round(total), fromHouses: !!group.fromHouses },
     line: group.lines.map((l) => l.geometry.coordinates),
     counts: {
       total: take.length,
