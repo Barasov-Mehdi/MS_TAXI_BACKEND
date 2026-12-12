@@ -15,7 +15,7 @@
  *  PATCH  /admin/known-places/houses/:id   { street?, houseNumber?, lat?, lng?, active? }
  *  POST   /admin/known-places/houses/confirm { ids: [...] }   avtomatik (təxmini) evləri toplu təsdiqlə (maks 500)
  *  POST   /admin/known-places/houses/purge-inactive { scope: 'box'|'all', box?, apply? }  gizli evləri say / birdəfəlik sil
- *  POST   /admin/known-places/houses/purge  { scope, box?, filters, apply? }  filtrə görə say / birdəfəlik sil
+ *  POST   /admin/known-places/houses/purge  { scope, box?, filters, apply?, sampleLimit? }  filtrə görə say / birdəfəlik sil
  *  DELETE /admin/known-places/houses/:id/permanent   tək gizli evi birdəfəlik sil
  *  POST   /admin/known-places/streets/renumber  küçə boyu bütün evləri nömrələ (önbaxış / tətbiq):
  *           { street, area?, key?, scheme?: 'odd-even'|'sequential', start?, reverse?, swapSides?,
@@ -171,9 +171,11 @@ router.post('/houses/purge', async (req, res, next) => {
     const body = req.body || {};
     const scope = body.scope === 'all' ? 'all' : 'box';
     const filters = body.filters || {};
-    const risky = scope === 'all' || (filters.state && filters.state !== 'hidden');
+    // Nömrəsiz ("?") evlər — zibil qeydlərdir: bölgə admini də (sahə üzrə) silə bilər, gizli olmasalar da
+    const junkOnly = filters.numbered === 'no';
+    const risky = scope === 'all' || (filters.state && filters.state !== 'hidden' && !junkOnly);
     const run = async () => {
-      const r = await houses.purgeHouses({ scope, box: body.box, filters, apply: body.apply === true });
+      const r = await houses.purgeHouses({ scope, box: body.box, filters, apply: body.apply === true, sampleLimit: body.sampleLimit });
       if (r.deleted) audit(req, 'HOUSES_PURGE', null, { scope, box: scope === 'box' ? body.box : undefined, filters, deleted: r.deleted });
       ok(res, r);
     };

@@ -375,6 +375,7 @@ const tri = (v) => (v === true || v === 'yes' ? true : v === false || v === 'no'
  *  street:   küçə adında (və ya evin adında) olan mətn — "Həzi Aslanov"
  *  address:  alt sətirdə (kənd / rayon) olan mətn — "Zaqatala"
  *  edited / estimated: true | false | null (fərq etmir)
+ *  numbered: 'no' — nömrəsiz ("?") | 'yes' — nömrəli | '' (fərq etmir)
  */
 function houseFilter(f = {}) {
   const q = { kind: 'address' };
@@ -393,6 +394,9 @@ function houseFilter(f = {}) {
   if (ed !== null) q.edited = ed ? true : { $ne: true };
   const es = tri(f.estimated);
   if (es !== null) q.estimated = es ? true : { $ne: true };
+  // Nömrə: 'no' — nömrəsiz (xəritədə "?" görünən evlər), 'yes' — nömrəli
+  if (f.numbered === 'no') and.push({ $or: [{ houseNumber: { $exists: false } }, { houseNumber: null }, { houseNumber: '' }] });
+  if (f.numbered === 'yes') and.push({ houseNumber: { $type: 'string', $ne: '' } });
   if (and.length) q.$and = and;
   return { q, state };
 }
@@ -403,7 +407,8 @@ function houseFilter(f = {}) {
  *  apply false → say + nümunə (ilk 30), heç nə silinmir
  * Qeyd: OSM / avtomatik ev silinəndən sonra təkrar idxal onu yenidən gətirə bilər (gizli saxlamaq bunun qarşısını alırdı).
  */
-async function purgeHouses({ scope, box, filters, apply } = {}) {
+async function purgeHouses({ scope, box, filters, apply, sampleLimit = 30 } = {}) {
+  const limit = Math.max(1, Math.min(1000, Number(sampleLimit) || 30));
   const { q, state } = houseFilter(filters || {});
   if (scope !== 'all') {
     const b = parseBox(box || {});
@@ -413,7 +418,7 @@ async function purgeHouses({ scope, box, filters, apply } = {}) {
     KnownPlace.countDocuments(q),
     apply
       ? Promise.resolve([])
-      : KnownPlace.find(q).select('name address street houseNumber source active edited estimated osmId location').limit(30).lean(),
+      : KnownPlace.find(q).select('name address street houseNumber source active edited estimated osmId location').limit(limit).lean(),
   ]);
   if (!apply || !count) {
     return {
@@ -423,6 +428,7 @@ async function purgeHouses({ scope, box, filters, apply } = {}) {
       sample: (sample || []).map((p) => ({
         id: String(p._id),
         name: p.name,
+        houseNumber: p.houseNumber || '',
         address: p.address || '',
         source: p.source,
         active: p.active !== false,

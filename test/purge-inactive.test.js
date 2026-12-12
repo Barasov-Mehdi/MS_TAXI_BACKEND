@@ -18,6 +18,11 @@ jest.mock('../src/models', () => ({
       }),
     })),
     deleteOne: jest.fn(async (f) => mockCalls.push(['deleteOne', f])),
+    find: jest.fn((f) => {
+      mockCalls.push(['find', f]);
+      const o = { select: () => o, limit: () => o, lean: async () => [{ _id: 'x1', name: 'Həzi Aslanov küç. 37', address: 'Zaqatala', source: 'auto', active: false, edited: true, osmId: 'auto:ms-46.64304_41.63065', location: { coordinates: [46.64304, 41.630655] } }] };
+      return o;
+    }),
   },
   StreetLine: {},
 }));
@@ -39,7 +44,7 @@ beforeEach(() => {
 test('sahə: əvvəl yalnız say, silinmir', async () => {
   const r = await houses.purgeInactive({ scope: 'box', box });
   expect(r).toEqual({ count: 7, deleted: 0 });
-  expect(mockCalls.map((c) => c[0])).toEqual(['count']);
+  expect(mockCalls.map((c) => c[0]).sort()).toEqual(['count', 'find']);
   expect(mockCalls[0][1]).toMatchObject({ active: false, kind: 'address' });
   expect(mockCalls[0][1].location.$geoWithin).toBeTruthy();
 });
@@ -65,4 +70,34 @@ test('tək ev: yalnız gizli ev silinir', async () => {
   await expect(houses.removeInactiveHouse('65a000000000000000000001')).resolves.toMatchObject({ deleted: true });
   await expect(houses.removeInactiveHouse('65a000000000000000000002')).rejects.toMatchObject({ code: 'HOUSE_ACTIVE' });
   await expect(houses.removeInactiveHouse('65a000000000000000000003')).rejects.toMatchObject({ code: 'PLACE_NOT_FOUND' });
+});
+
+test('filtr: Microsoft + avtomatik + admin düzəldib + gizli + küçə adı (Az hərfləri)', async () => {
+  const r = await houses.purgeHouses({
+    scope: 'box',
+    box,
+    filters: { state: 'hidden', source: 'auto', origin: 'ms', street: 'Hezi Aslanov', address: 'Zaqatala', edited: 'yes' },
+  });
+  expect(r.count).toBe(7);
+  expect(r.sample[0]).toMatchObject({ name: 'Həzi Aslanov küç. 37', osmId: 'auto:ms-46.64304_41.63065', active: false });
+  const q = mockCalls.find((c) => c[0] === 'count')[1];
+  expect(q).toMatchObject({ kind: 'address', active: false, source: 'auto', edited: true, osmId: { $regex: '^auto:ms-' } });
+  const re = new RegExp(q.$and[0].$or[0].street.$regex, 'i');
+  expect(re.test('Həzi Aslanov küç.')).toBe(true);
+  expect(re.test('Nizami küç.')).toBe(false);
+  expect(new RegExp(q.address.$regex, 'i').test('Zaqatala')).toBe(true);
+});
+
+test('filtr: görünən evlər / hamısı', () => {
+  expect(houses.houseFilter({ state: 'visible' }).q.active).toEqual({ $ne: false });
+  expect(houses.houseFilter({ state: 'any' }).q.active).toBeUndefined();
+  expect(houses.houseFilter({}).q.active).toBe(false); // standart: yalnız gizli
+  expect(houses.houseFilter({ edited: 'no' }).q.edited).toEqual({ $ne: true });
+});
+
+test('filtr: nömrəsiz ("?") evlər', () => {
+  const q = houses.houseFilter({ state: 'any', numbered: 'no' }).q;
+  expect(q.active).toBeUndefined();
+  expect(q.$and).toEqual([{ $or: [{ houseNumber: { $exists: false } }, { houseNumber: null }, { houseNumber: '' }] }]);
+  expect(houses.houseFilter({ numbered: 'yes' }).q.$and).toEqual([{ houseNumber: { $type: 'string', $ne: '' } }]);
 });
