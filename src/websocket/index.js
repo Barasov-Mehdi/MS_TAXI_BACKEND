@@ -87,7 +87,11 @@ function attachWebsocket(httpServer) {
       const token = socket.handshake.auth && socket.handshake.auth.token;
       if (!token) return next(new Error('UNAUTHORIZED'));
       const payload = require('../utils/jwtKeys').verifyAccess(token);
-      const user = await User.findById(payload.sub);
+      // Yalnız soketdə lazım olan sahələr, lean: hər açıq soket tam mongoose sənədini (parol hash-i daxil) yaddaşda
+      // saxlamasın; deploy-dan sonra minlərlə tətbiq eyni anda yenidən qoşulanda baza / yaddaş yükü azalır.
+      const user = await User.findById(payload.sub)
+        .select('_id role isActive activeSessionId adminCityId firstName lastName phone')
+        .lean();
       if (!user || !user.isActive) return next(new Error('UNAUTHORIZED'));
       // Bir hesab = bir cihaz: köhnə cihazın soketi qəbul edilmir (tətbiq SESSION_REPLACED görüb çıxış edir)
       if (sessionMismatch(user, payload.sid)) return next(new Error(sessionMismatchError(user).code));

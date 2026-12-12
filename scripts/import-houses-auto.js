@@ -5,7 +5,8 @@
  *
  * Mənbələr (açıq lisenziya — ODbL; tətbiqdə "© OpenStreetMap, Microsoft" göstərilməlidir):
  *   1) Microsoft Global ML Building Footprints — peyk şəkillərindən tapılmış binalar (skript özü yükləyir)
- *   2) scripts/data/<rayon>-osm.json — OSM: kəndlər, adlı küçələr, binalar (scripts/data/export-region-osm.py ilə)
+ *   2) scripts/data/regions/<rayon>.json — OSM: rayonun HƏQİQİ sərhədi, kəndlər, küçələr, binalar
+ *      (77 rayon hazırdır; yeniləmək üçün scripts/data/export-region-osm.py)
  *
  * Qaydalar:
  *   - 30 m²-dən kiçik tikililər (tövlə, anbar, qaraj) və yaşayış məntəqəsindən kənar binalar atılır
@@ -23,8 +24,7 @@
  *   ... --ms-file binalar.csv.gz   Microsoft faylı internetsiz (əl ilə yüklənmiş) fayldan
  *   ... --from-jsonl scripts/data/zaqatala-houses.jsonl   --dry-run-ın hazırladığı faylı yükləmədən bazaya yazır
  *   Yüklənən Microsoft faylları scripts/data/ms-cache-də saxlanılır (təkrar işə salanda yenidən yüklənmir)
- *   ... --district Qax --osm scripts/data/qax-osm.json   başqa rayon (əvvəl: python scripts/data/export-region-osm.py
- *       azerbaijan.osm.pbf scripts/data/qax-osm.json <qərb> <cənub> <şərq> <şimal>)
+ *   ... --osm scripts/data/regions/qax.json   başqa rayon (yalnız sərhədin içindəki binalar götürülür)
  */
 require('dotenv').config();
 const fs = require('fs');
@@ -41,16 +41,33 @@ const arg = (k, d) => {
 };
 const DRY = args.includes('--dry-run');
 const FROM_JSONL = arg('--from-jsonl', null);
-const OSM_FILE = arg('--osm', path.join(__dirname, 'data', 'zaqatala-osm.json'));
-const OUT_FILE = arg('--out', path.join(__dirname, 'data', `${String(arg('--district', 'Zaqatala')).toLowerCase()}-houses.jsonl`));
+const OSM_FILE = arg('--osm', path.join(__dirname, 'data', 'regions', 'zaqatala.json'));
 const MS_FILE = arg('--ms-file', null);
-const DISTRICT = arg('--district', 'Zaqatala');
 const MIN_AREA_M2 = Number(arg('--min-area', 30));
 const STREET_MAX_M = Number(arg('--street-max', 60));
 const MS_LINKS = 'https://minedbuildings.z5.web.core.windows.net/global-buildings/dataset-links.csv';
 
 const osm = JSON.parse(fs.readFileSync(OSM_FILE, 'utf8'));
 const [W, S, E, N] = osm.bbox;
+// Rayonun adı və həqiqi sərhədi faylın özündədir (export-region-osm.py)
+const DISTRICT = arg('--district', osm.district || 'Zaqatala');
+const OUT_FILE = arg('--out', OSM_FILE.replace(/\.json$/, '') + '-houses.jsonl');
+
+/** Nöqtə rayonun sərhədi içindədirmi (GeoJSON Polygon / MultiPolygon, deşiklər nəzərə alınır). */
+const AREA = osm.area ? (osm.area.type === 'Polygon' ? [osm.area.coordinates] : osm.area.coordinates) : null;
+function inRing(x, y, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function inDistrict([lon, lat]) {
+  if (!AREA) return true;
+  return AREA.some(poly => inRing(lon, lat, poly[0]) && !poly.slice(1).some(h => inRing(lon, lat, h)));
+}
 
 // ------------------------------------------------------------------ həndəsə (lokal düz proyeksiya, metr)
 const LAT0 = (S + N) / 2;
@@ -136,7 +153,7 @@ function nearestStreet(c) {
 }
 
 // ------------------------------------------------------------------ kəndlər
-const RADIUS = {town: 5000, suburb: 2500, village: 2500, neighbourhood: 1200, hamlet: 1200, isolated_dwelling: 500};
+const RADIUS = {city: 15000, town: 5000, suburb: 2500, village: 2500, neighbourhood: 1200, hamlet: 1200, isolated_dwelling: 500};
 const places = osm.places.map(p => ({...p, xy: toXY([p.lon, p.lat])}));
 function placeFor(c) {
   let best = null;
@@ -273,6 +290,7 @@ function polygonRing(line) {
 
 // ------------------------------------------------------------------ bazaya yazmaq
 async function writeDocs(docs) {
+  if (!docs.length) throw new Error('Yazılacaq ev yoxdur');
   const now = new Date();
   const mongoose = require('mongoose');
   const config = require('../src/config');
@@ -298,7 +316,12 @@ async function writeDocs(docs) {
     done += ops.length;
     console.log(`  yazıldı: ${done}/${todo.length}`);
   }
-  // Bu rayonda əvvəlki işə salmadan qalıb indi gəlməyən avtomatik evlər (bina silinib / qaydalar dəyişib)
+  // Bu rayonda əvvəlki işə salmadan qalıb indi gəlməyən avtomatik evlər (bina silinib / qaydalar dəyişib).
+  // Sahə YAZILAN EVLƏRİN özündən hesablanır (--osm faylından yox): başqa rayonun faylı yazılanda
+  // səhvən Zaqatalanın evləri silinməsin.
+  const lons = docs.map(d => d.location.coordinates[0]);
+  const lats = docs.map(d => d.location.coordinates[1]);
+  const [W, S, E, N] = [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
   const removed = await KnownPlace.deleteMany({
     source: 'auto',
     edited: {$ne: true},
@@ -350,6 +373,7 @@ async function writeDocs(docs) {
       const ring = polygonRing(line);
       if (!ring || ring.length < 4 || !inBox(ring[0])) continue;
       const {area, c} = ringAreaCentroid(ring);
+      if (!inDistrict(toLL(c))) continue; // qonşu rayonun binası
       if (dupOfOsm(c)) continue;
       const ll = toLL(c);
       buildings.push({id: `ms-${ll[0].toFixed(5)}_${ll[1].toFixed(5)}`, src: 'ms-buildings', area, c});
