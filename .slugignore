@@ -1,2 +1,4 @@
 *.osm.pbf
 osrm/
+# Microsoft bina faylları yalnız import skripti üçündür (44 MB) — serverə lazım deyil
+scripts/data/ms-cache/

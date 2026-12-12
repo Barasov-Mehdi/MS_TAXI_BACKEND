@@ -9,12 +9,16 @@
  *        - nömrəsiz bina: source 'auto', estimated — sonra streetRenumber onu nömrələyir
  *        - kiçik tikililər (< 30 m²) və ev olmayan binalar (qaraj, anbar, məktəb …) atılır
  *
+ * Mənbə ardıcıllığı: əvvəl backend-in içindəki rayon faylları (localOsm.service — internetsiz, sürətli), orada
+ * tapılmayanda Overpass API (pulsuz server tez-tez yüklü olur və 504 qaytarır — ona görə ikinci yoldur).
+ *
  * Təkrar çağırışda mövcud sənədlər DƏYİŞMİR ($setOnInsert): admin-in düzəlişləri qorunur.
  * Lisenziya: ODbL — tətbiqlərdə "© OpenStreetMap" göstərilir.
  */
 const { KnownPlace, StreetLine } = require('../models');
 const { AppError } = require('../utils/errors');
 const { normalizeText, tokensOf } = require('../utils/placeText');
+const local = require('./localOsm.service');
 
 const ENDPOINTS = (process.env.OVERPASS_URLS || 'https://overpass-api.de/api/interpreter,https://overpass.kumi.systems/api/interpreter,https://maps.mail.ru/osm/tools/overpass/api/interpreter')
   .split(',')
@@ -265,20 +269,36 @@ async function saveBuildings(buildings, streetName, address) {
  * @returns {{ways: number, places: number}}
  */
 async function importStreetFromOsm({ streetCore, areaCore, nameMatches, deadline = Date.now() + TOTAL_BUDGET_MS }) {
-  const places = await findPlaces(areaCore, deadline);
-  if (areaCore.length && !places.length) return { ways: 0, places: 0, placeNotFound: true };
-  const ways = await findStreetWays(streetCore, places, deadline, nameMatches);
+  const areaMatch = (name) => {
+    const have = normalizeText(name).split(' ');
+    return areaCore.every((w) => have.some((h) => h.startsWith(w) || w.startsWith(h)));
+  };
+  // 1) Yerli rayon faylları
+  let places = areaCore.length ? await local.findPlaces(areaMatch) : [];
+  let ways = await local.findStreetWays((name) => nameMatches(streetCore, name), places);
+  let source = 'local';
+  // 2) Yerli tapılmadı: Overpass (internet)
+  if (!ways.length) {
+    if (areaCore.length && !places.length) {
+      places = await findPlaces(areaCore, deadline);
+      if (!places.length) return { ways: 0, places: 0, placeNotFound: true };
+    }
+    ways = await findStreetWays(streetCore, places.filter((p) => !p.whole), deadline, nameMatches);
+    source = 'overpass';
+  }
   if (!ways.length) return { ways: 0, places: places.length };
+  places = places.filter((p) => !p.whole);
   // Küçənin ünvanı: ən yaxın tapılmış kənd (yoxdursa boş)
   const near = (w) => {
-    if (!places.length) return '';
+    if (!places.length) return w.district || '';
     const [lng, lat] = w.coords[Math.floor(w.coords.length / 2)];
     let best = null;
     places.forEach((p) => {
       const d = Math.hypot((p.lng - lng) * 85000, (p.lat - lat) * 111000);
       if (!best || d < best.d) best = { d, p };
     });
-    return best ? best.p.name : '';
+    // Kənd + rayon: "Zilban, Zaqatala"
+    return best ? [best.p.name, best.p.district].filter((v, i, a) => v && a.indexOf(v) === i).join(', ') : w.district || '';
   };
   await savePlaces(places);
   // Ünvan hər xətt üçün ayrıca: eyni adlı küçə iki kənddə ayrı qrup olsun
@@ -292,12 +312,14 @@ async function importStreetFromOsm({ streetCore, areaCore, nameMatches, deadline
     // eslint-disable-next-line no-await-in-loop
     await saveStreetLines(list, addr);
   }
-  return { ways: ways.length, places: places.length };
+  return { ways: ways.length, places: places.length, source };
 }
 
 /** Küçə xətləri boyunca binaları OSM-dən yükləyib ev kimi yazır. @returns {number} yazılan / yoxlanan bina sayı */
 async function importBuildingsAlong({ lines, radiusM, streetName, address, deadline = Date.now() + TOTAL_BUDGET_MS }) {
-  const buildings = await findBuildings(lines, radiusM, deadline);
+  // Əvvəl yerli fayllar (OSM + Microsoft binaları), boşdursa Overpass
+  let buildings = await local.findBuildings(lines, radiusM).catch(() => []);
+  if (!buildings.length) buildings = await findBuildings(lines, radiusM, deadline);
   return saveBuildings(buildings, streetName, address);
 }
 

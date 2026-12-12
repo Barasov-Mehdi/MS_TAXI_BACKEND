@@ -487,7 +487,7 @@ async function renumberStreet(body) {
       };
     }
     if (imp.ways) {
-      osmNote = `OpenStreetMap-dən yükləndi: ${imp.ways} küçə parçası`;
+      osmNote = `OpenStreetMap-dən yükləndi${imp.source === 'local' ? ' (serverdəki rayon faylı)' : ''}: ${imp.ways} küçə parçası`;
       groups = await findStreetGroups(o.street, o.area);
     }
   }

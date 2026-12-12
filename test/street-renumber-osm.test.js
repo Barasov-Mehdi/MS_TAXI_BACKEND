@@ -3,6 +3,7 @@
  * (Overpass — burada saxta cavab) yüklənir, bazaya yazılır və evlər nömrələnir.
  * Qaraj / kiçik tövlə atılır, OSM-də real nömrəsi olan bina toxunulmur və onun nömrəsi təkrar verilmir.
  */
+process.env.REGION_DATA_DIR = '/nonexistent-region-dir'; // bu testdə yalnız Overpass yolu yoxlanılır
 const LAT = 41.63;
 const LNG0 = 46.63;
 const dLng = (m) => m / (111320 * Math.cos((LAT * Math.PI) / 180));
