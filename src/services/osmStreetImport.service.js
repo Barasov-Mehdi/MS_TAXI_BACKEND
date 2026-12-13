@@ -243,7 +243,7 @@ async function saveBuildings(buildings, streetName, address) {
             name: name.slice(0, 200),
             address: (address || '').slice(0, 300),
             street,
-            ...(real ? { houseNumber: String(real).slice(0, 20) } : {}),
+            ...(real ? { houseNumber: String(real).slice(0, 200) } : {}),
             source: real ? 'osm' : 'auto',
             ...(real ? {} : { estimated: true }),
             active: true,

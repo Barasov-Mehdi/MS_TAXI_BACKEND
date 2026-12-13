@@ -441,7 +441,7 @@ function cleanInput(body, { partial = false } = {}) {
     out.rank = Math.max(0, Math.min(100, Math.round(rank)));
   }
   if (body.active !== undefined) out.active = !!body.active;
-  if (body.houseNumber !== undefined) out.houseNumber = String(body.houseNumber || '').trim().slice(0, 20);
+  if (body.houseNumber !== undefined) out.houseNumber = String(body.houseNumber || '').trim().slice(0, 200);
   if (body.street !== undefined) out.street = String(body.street || '').trim().slice(0, 200);
   if (body.lat !== undefined || body.lng !== undefined || !partial) {
     const pt = validPoint(body.lat, body.lng);
