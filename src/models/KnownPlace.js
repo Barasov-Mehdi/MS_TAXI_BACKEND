@@ -29,6 +29,10 @@ const knownPlaceSchema = new mongoose.Schema(
     // Yalnız nömrəsi bilinən yerlərdə olur (kind = address, bəzən poi).
     houseNumber: { type: String, default: undefined, maxlength: 200 }, // nömrə və ya qısa ad ("4 saylı məktəb") — 200-ə qədər
     street: { type: String, default: undefined, maxlength: 200 },
+    // Evin ünvanı hissə-hissə (admin panel): "Zaqatala" / "Yuxarı Tala". Eyni adlı küçə başqa kənddə də ola bilər —
+    // alt sətir (address) bunlardan qurulur: "Yuxarı Tala, Zaqatala", axtarışda da kənd adı ilə ayrılır.
+    city: { type: String, default: undefined, maxlength: 100 },
+    village: { type: String, default: undefined, maxlength: 100 },
     // Axtarış üçün sadələşdirilmiş sözlər (ad + alternativ adlar + ünvan)
     tokens: { type: [String], default: [] },
     // osm: OpenStreetMap; admin: əl ilə; auto: scripts/import-houses-auto.js (bina konturları + təxmini nömrə)

@@ -56,7 +56,7 @@ jest.mock('../src/models', () => {
     },
   };
 });
-jest.mock('../src/services/houseAdmin.service', () => ({ settlementName: jest.fn(async () => ['Zilban']) }));
+jest.mock('../src/services/houseAdmin.service', () => ({ settlementName: jest.fn(async () => ['Zilban']), areaAt: jest.fn(async () => ({ village: 'Zilban', city: '' })), addressOf: ({ village, city }) => [village, city].filter(Boolean).join(', ') }));
 jest.mock('../src/services/knownPlace.service', () => ({ forgetHouseTileAt: jest.fn(), clearSearchCache: jest.fn() }));
 
 

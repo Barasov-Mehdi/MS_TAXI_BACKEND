@@ -69,7 +69,7 @@ jest.mock('../src/models', () => {
     },
   };
 });
-jest.mock('../src/services/houseAdmin.service', () => ({ settlementName: jest.fn(async () => ['Zilban', 'Zaqatala']) }));
+jest.mock('../src/services/houseAdmin.service', () => ({ settlementName: jest.fn(async () => ['Zilban', 'Zaqatala']), areaAt: jest.fn(async () => ({ village: 'Zilban', city: 'Zaqatala' })), addressOf: ({ village, city }) => [village, city].filter(Boolean).join(', ') }));
 jest.mock('../src/services/osmStreetImport.service', () => ({
   TOTAL_BUDGET_MS: 1000,
   importStreetFromOsm: jest.fn(async () => ({ ways: 0, places: 0 })),

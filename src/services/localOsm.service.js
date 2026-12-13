@@ -240,9 +240,36 @@ async function findBuildings(lines, radiusM) {
   return [...out.values()];
 }
 
+/**
+ * Nöqtənin kəndi və rayonu (yerli rayon fayllarından): { village, city, villages[] }.
+ *  village  — ən yaxın kənd / qəsəbə / şəhər (radiusu daxilində)
+ *  city     — rayonun adı ("Zaqatala")
+ *  villages — yaxındakı yaşayış məntəqələri (panelin təklif siyahısı üçün, ən yaxın əvvəl)
+ */
+async function nearestArea(pt) {
+  const idx = await loadIndex();
+  const p = [pt.lng, pt.lat];
+  const regions = idx.filter((r) => r.bbox && p[0] >= r.bbox[0] && p[0] <= r.bbox[2] && p[1] >= r.bbox[1] && p[1] <= r.bbox[3]);
+  if (!regions.length) return { village: '', city: '', villages: [] };
+  const near = [];
+  regions.forEach((r) =>
+    r.places.forEach((pl) => {
+      if (!pl.name || !Number.isFinite(pl.lat)) return;
+      const d = metersBetween(p, [pl.lng, pl.lat]);
+      if (d <= 8000) near.push({ name: pl.name, type: pl.type, d, district: r.district, inRadius: d <= (PLACE_RADIUS_M[pl.type] || 3000) });
+    })
+  );
+  near.sort((a, b) => a.d - b.d);
+  const own = near.find((x) => x.inRadius);
+  // Nöqtə bir neçə rayonun çərçivəsindədirsə — kəndin aid olduğu rayon
+  const city = own ? own.district : regions[0].district;
+  const villages = [...new Set(near.map((x) => x.name))].slice(0, 12);
+  return { village: own ? own.name : '', city, villages };
+}
+
 /** Testlər üçün: indeksi sıfırla. */
 function _reset() {
   indexPromise = null;
 }
 
-module.exports = { REGION_DIR, loadIndex, findPlaces, findStreetWays, findBuildings, metersBetween, _reset };
+module.exports = { REGION_DIR, loadIndex, nearestArea, findPlaces, findStreetWays, findBuildings, metersBetween, _reset };

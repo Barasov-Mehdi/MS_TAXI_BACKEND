@@ -19,7 +19,7 @@ const { KnownPlace, StreetLine } = require('../models');
 const { AppError } = require('../utils/errors');
 const { normalizeText, tokensOf, escapeRegex } = require('../utils/placeText');
 const knownPlaces = require('./knownPlace.service');
-const { settlementName } = require('./houseAdmin.service');
+const houseAdmin = require('./houseAdmin.service');
 const osmImport = require('./osmStreetImport.service');
 
 const DEFAULT_MAX_M = 70; // evin küçə xəttindən ən çox məsafəsi (həyətin dərinliyi daxil)
@@ -561,7 +561,8 @@ async function renumberStreet(body) {
       .select('name address geometry')
       .limit(5000)
       .lean(),
-    settlementName({ lat: lat0, lng: lng0 }).catch(() => []),
+    // Kənd / şəhər: admin bölgə yazıbsa və kənd adıdırsa o, yoxsa küçənin ortasına görə
+    houseAdmin.areaAt({ lat: lat0, lng: lng0 }).catch(() => ({ village: '', city: '' })),
   ]);
   if (!houses.length) {
     // Küçənin yanında ev yoxdur (baza boşdur): binalar OpenStreetMap-dən yüklənir
@@ -735,7 +736,8 @@ async function renumberStreet(body) {
   if (!o.apply || !take.length) return result;
 
   // ---- Bazaya yazmaq
-  const areaText = (area || []).filter((a) => normalizeText(a) !== wantStreet).join(', ').slice(0, 300);
+  const areaParts = { village: (area && area.village) || '', city: (area && area.city) || '' };
+  const areaText = houseAdmin.addressOf(areaParts, streetName);
   const ops = take.map((r) => {
     const name = `${streetName} ${r.newNumber}`;
     return {
@@ -747,6 +749,7 @@ async function renumberStreet(body) {
             houseNumber: r.newNumber,
             name: name.slice(0, 200),
             address: areaText || r.doc.address || '',
+            ...(areaText ? { village: areaParts.village || undefined, city: areaParts.city || undefined } : {}),
             tokens: tokensOf(name, areaText, streetName, r.newNumber).slice(0, 60),
             // Admin önbaxışda yoxlayıb təsdiqlədi: avtomatik idxal bunu bir daha dəyişmir
             estimated: false,

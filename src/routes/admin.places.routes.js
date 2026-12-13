@@ -14,7 +14,9 @@
  *  POST   /admin/known-places/houses       { street, houseNumber, lat, lng }   yeni ev (409 HOUSE_EXISTS — təkrar)
  *  PATCH  /admin/known-places/houses/:id   { street?, houseNumber?, lat?, lng?, active? }
  *  POST   /admin/known-places/houses/confirm { ids: [...] }   avtomatik (təxmini) evləri toplu təsdiqlə (maks 500)
+ *  GET    /admin/known-places/houses/area?lat&lng   nöqtənin kəndi / şəhəri + yaxın kəndlər
  *  POST   /admin/known-places/houses/purge-inactive { scope: 'box'|'all', box?, apply? }  gizli evləri say / birdəfəlik sil
+ *  GET    /admin/known-places/houses/area?lat&lng   nöqtənin kəndi / şəhəri + yaxın kəndlər
  *  POST   /admin/known-places/houses/purge  { scope, box?, filters, apply?, sampleLimit? }  filtrə görə say / birdəfəlik sil
  *  DELETE /admin/known-places/houses/:id/permanent   tək gizli evi birdəfəlik sil
  *  POST   /admin/known-places/streets/renumber  küçə boyu bütün evləri nömrələ (önbaxış / tətbiq):
@@ -122,6 +124,15 @@ router.get('/houses', async (req, res, next) => {
 router.get('/streets', async (req, res, next) => {
   try {
     ok(res, { streets: await houses.streetsNear(req.query || {}) });
+  } catch (e) { next(e); }
+});
+
+// Nöqtənin kəndi və şəhəri (panel: yeni ev əlavə edəndə avtomatik doldurulur) + yaxındakı kəndlər (təklif)
+router.get('/houses/area', async (req, res, next) => {
+  try {
+    const pt = knownPlaces.validPoint(req.query.lat, req.query.lng);
+    if (!pt) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
+    ok(res, await houses.areaAt(pt));
   } catch (e) { next(e); }
 });
 
