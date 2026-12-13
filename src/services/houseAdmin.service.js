@@ -557,4 +557,4 @@ async function deleteHouses(ids) {
   return { requested: list.length, deleted: r.deletedCount || 0 };
 }
 
-module.exports = { deleteHouses, areaAt, addressOf, areaOfDoc, purgeHouses, houseFilter, purgeInactive, removeInactiveHouse, housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };
+module.exports = { streetFromName, deleteHouses, areaAt, addressOf, areaOfDoc, purgeHouses, houseFilter, purgeInactive, removeInactiveHouse, housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };

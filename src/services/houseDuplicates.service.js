@@ -14,6 +14,7 @@ const { normalizeText } = require('../utils/placeText');
 const { haversineMeters } = require('../utils/geo');
 const knownPlaces = require('./knownPlace.service');
 const houseAdmin = require('./houseAdmin.service');
+const localOsm = require('./localOsm.service');
 
 const FETCH_LIMIT = 200000;
 const GROUP_LIMIT = 3000;
@@ -51,9 +52,30 @@ function azRegex(text) {
   return new RegExp(src, 'i');
 }
 
+/**
+ * Evin kəndi / şəhəri. Köhnə qeydlərdə kənd yazılmayıb (ünvan sadəcə "Zaqatala" və ya boş) —
+ * onda kənd evin YERİNƏ görə tapılır (ən yaxın yaşayış məntəqəsi), yoxsa "Aydın Muradov 13" (köhnə, kəndsiz)
+ * ilə "Aydın Muradov küç. 13, Yuxarı Tala" fərqli sayılır və təkrar görünmür.
+ */
+async function areaResolver() {
+  const cache = new Map();
+  return async (p) => {
+    const a = houseAdmin.areaOfDoc(p);
+    if (a.village && a.city) return { ...a, guessed: false };
+    const c = p.location && p.location.coordinates;
+    if (!c) return { ...a, guessed: false };
+    const k = `${c[0].toFixed(3)},${c[1].toFixed(3)}`; // ~100 m xana
+    if (!cache.has(k)) {
+      cache.set(k, await localOsm.nearestArea({ lng: c[0], lat: c[1] }).catch(() => ({ village: '', city: '' })));
+    }
+    const g = cache.get(k);
+    return { village: a.village || g.village || '', city: a.city || g.city || '', guessed: !a.village && !!g.village };
+  };
+}
+
 function toItem(p) {
   const [lng, lat] = (p.location && p.location.coordinates) || [null, null];
-  const a = houseAdmin.areaOfDoc(p);
+  const a = p.area || houseAdmin.areaOfDoc(p);
   return {
     id: String(p._id),
     name: p.name || '',
@@ -61,6 +83,7 @@ function toItem(p) {
     houseNumber: p.houseNumber || '',
     village: a.village,
     city: a.city,
+    areaGuessed: !!a.guessed, // kənd qeyddə yox idi — yerinə görə tapıldı
     source: p.source,
     origin: p.source === 'admin' ? 'manual' : p.source === 'osm' ? 'osm' : p.numberedBy === 'village' ? 'village' : p.edited === true && p.estimated === false ? 'auto-edited' : 'auto',
     osmId: p.osmId || '',
@@ -95,16 +118,20 @@ async function findDuplicates({ scope, box, filters = {} } = {}) {
     .lean();
 
   const groups = new Map();
-  rows.forEach((p) => {
-    const street = p.street || '';
+  const areaOf = await areaResolver();
+  for (const p of rows) {
+    const street = p.street || houseAdmin.streetFromName(p.name, p.houseNumber) || '';
     const n = normNum(p.houseNumber);
     const s = normStreet(street);
-    if (!n || !s) return;
-    const a = houseAdmin.areaOfDoc(p);
+    if (!n || !s) continue;
+    // eslint-disable-next-line no-await-in-loop
+    const a = await areaOf(p);
+    p.area = a;
+    p.street = street;
     const key = `${normArea(a.city)}|${normArea(a.village)}|${s}|${n}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(p);
-  });
+  }
 
   const out = [];
   let extra = 0;
@@ -121,12 +148,13 @@ async function findDuplicates({ scope, box, filters = {} } = {}) {
     }
     extra += list.length - 1;
     const first = toItem(sorted[0]);
+    const named = sorted.map(toItem).find((i) => !i.areaGuessed) || first;
     out.push({
       key,
       street: first.street,
       houseNumber: first.houseNumber,
-      village: first.village,
-      city: first.city,
+      village: named.village,
+      city: named.city,
       spreadM: Math.round(spreadM),
       keepId: first.id,
       items: sorted.map(toItem),
@@ -136,7 +164,7 @@ async function findDuplicates({ scope, box, filters = {} } = {}) {
     (a, b) =>
       a.city.localeCompare(b.city, 'az') ||
       a.village.localeCompare(b.village, 'az') ||
-      a.street.localeCompare(b.street, 'az') ||
+      normStreet(a.street).localeCompare(normStreet(b.street), 'az') ||
       (parseInt(a.houseNumber, 10) || 0) - (parseInt(b.houseNumber, 10) || 0)
   );
   return {

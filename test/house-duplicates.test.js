@@ -11,6 +11,7 @@ jest.mock('../src/models', () => {
     StreetLine: {},
   };
 });
+jest.mock('../src/services/localOsm.service', () => ({ nearestArea: jest.fn(async () => ({ village: 'Yuxarı Tala', city: 'Zaqatala', villages: [] })) }));
 jest.mock('../src/services/knownPlace.service', () => ({ clearHouseCache: jest.fn(), clearSearchCache: jest.fn() }));
 
 const { findDuplicates, resolveDuplicates } = require('../src/services/houseDuplicates.service');
@@ -34,10 +35,15 @@ test('eyni kənd + küçə + nömrə təkrar sayılır; "küç." / "küçəsi" v
     doc(4, { street: 'Aydın Muradov küç.', houseNumber: '13', address: 'Yuxarı Tala, Zaqatala', source: 'auto' }),
     doc(5, { street: 'Aydın Muradov küç.', houseNumber: '15', village: 'Yuxarı Tala', city: 'Zaqatala', source: 'auto' })
   );
+  // köhnə qeyd: ünvan yalnız "Zaqatala" — kənd yerinə görə tapılır (Yuxarı Tala) → 15 təkrardır
+  mockRows.push(doc(6, { street: 'Aydın Muradov', houseNumber: '15', address: 'Zaqatala', source: 'auto' }));
   const r = await findDuplicates({ scope: 'all' });
-  expect(r.totalGroups).toBe(1);
-  expect(r.extra).toBe(2);
-  const g = r.groups[0];
+  expect(r.totalGroups).toBe(2);
+  expect(r.extra).toBe(3);
+  const g = r.groups.find((x) => x.houseNumber === '13');
+  const g15 = r.groups.find((x) => x.houseNumber === '15');
+  expect(g15.items.map((i) => i.id).sort()).toEqual([oid(5), oid(6)]);
+  expect(g15.village).toBe('Yuxarı Tala');
   expect(g.items.map((i) => i.id).sort()).toEqual([oid(1), oid(2), oid(4)].sort());
   expect(g.keepId).toBe(oid(2)); // əl ilə əlavə edilən saxlanılır
   expect(g.spreadM).toBeGreaterThan(0);
