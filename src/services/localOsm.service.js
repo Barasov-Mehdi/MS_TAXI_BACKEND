@@ -267,9 +267,65 @@ async function nearestArea(pt) {
   return { village: own ? own.name : '', city, villages };
 }
 
+const bboxHit = (a, b) => !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3]);
+
+/**
+ * Sahədəki (bbox: [w, s, e, n]) bütün adlı küçələr, binalar və yaşayış məntəqələri — "kəndi bir kliklə nömrələ" üçün.
+ * Binalar: rayonun OSM binaları (real nömrə burada) + "-houses.jsonl" (OSM + Microsoft konturları).
+ * @returns {{streets: [{name, lines}], buildings: [{osmId, center, number}], places: [{name, type, lat, lng, district}]}}
+ */
+async function areaData(bbox) {
+  const idx = await loadIndex();
+  const regions = idx.filter((r) => r.bbox && bboxHit(r.bbox, bbox));
+  const inBox = ([lng, lat]) => lng >= bbox[0] && lng <= bbox[2] && lat >= bbox[1] && lat <= bbox[3];
+  const streets = new Map();
+  const buildings = new Map();
+  const places = [];
+  for (const r of regions) {
+    r.places.forEach((pl) => {
+      if (pl.name && Number.isFinite(pl.lat) && inBox([pl.lng, pl.lat])) places.push({ ...pl, district: r.district });
+    });
+    // eslint-disable-next-line no-await-in-loop
+    const d = JSON.parse(await fs.promises.readFile(path.join(REGION_DIR, r.file), 'utf8'));
+    (d.streets || []).forEach((st) => {
+      if (!st.name) return;
+      const lines = (st.lines || []).filter((l) => Array.isArray(l) && l.length >= 2 && bboxHit(lineBbox([l]), bbox));
+      if (!lines.length) return;
+      if (!streets.has(st.name)) streets.set(st.name, []);
+      streets.get(st.name).push(...lines);
+    });
+    (d.buildings || []).forEach((b) => {
+      if (!Array.isArray(b.ring) || b.ring.length < 4) return;
+      if (b.type && NON_HOUSE.has(b.type)) return;
+      const { area, center } = ringAreaCenter(b.ring);
+      if (area < MIN_AREA_M2 && !b.housenumber) return;
+      if (!inBox(center)) return;
+      buildings.set(b.osmId, { osmId: b.osmId, center, number: b.housenumber || null, street: b.street || '' });
+    });
+    if (r.housesFile) {
+      const rl = readline.createInterface({ input: fs.createReadStream(r.housesFile) });
+      // eslint-disable-next-line no-await-in-loop
+      for await (const lineText of rl) {
+        if (!lineText) continue;
+        let h;
+        try {
+          h = JSON.parse(lineText);
+        } catch (_) {
+          continue;
+        }
+        const c = h.location && h.location.coordinates;
+        if (!Array.isArray(c) || !inBox(c)) continue;
+        const id = String(h.osmId || '').replace(/^auto:/, '');
+        if (id && !buildings.has(id)) buildings.set(id, { osmId: id, center: c, number: null, street: '' });
+      }
+    }
+  }
+  return { streets: [...streets.entries()].map(([name, lines]) => ({ name, lines })), buildings: [...buildings.values()], places };
+}
+
 /** Testlər üçün: indeksi sıfırla. */
 function _reset() {
   indexPromise = null;
 }
 
-module.exports = { REGION_DIR, loadIndex, nearestArea, findPlaces, findStreetWays, findBuildings, metersBetween, _reset };
+module.exports = { REGION_DIR, loadIndex, nearestArea, areaData, PLACE_RADIUS_M, findPlaces, findStreetWays, findBuildings, metersBetween, _reset };

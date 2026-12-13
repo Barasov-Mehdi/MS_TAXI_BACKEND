@@ -19,6 +19,7 @@
  *  GET    /admin/known-places/houses/area?lat&lng   nöqtənin kəndi / şəhəri + yaxın kəndlər
  *  POST   /admin/known-places/houses/purge  { scope, box?, filters, apply?, sampleLimit? }  filtrə görə say / birdəfəlik sil
  *  DELETE /admin/known-places/houses/:id/permanent   tək gizli evi birdəfəlik sil
+ *  POST   /admin/known-places/villages/number   bütün kəndi bir kliklə nömrələ (önbaxış / tətbiq)
  *  POST   /admin/known-places/streets/renumber  küçə boyu bütün evləri nömrələ (önbaxış / tətbiq):
  *           { street, area?, key?, scheme?: 'odd-even'|'sequential', start?, reverse?, swapSides?,
  *             maxDistanceM?, includeManual?, apply? }
@@ -43,6 +44,7 @@ const { AuditLog } = require('../models');
 const knownPlaces = require('../services/knownPlace.service');
 const houses = require('../services/houseAdmin.service');
 const streetRenumber = require('../services/streetRenumber.service');
+const villageNumber = require('../services/villageNumber.service');
 const cleanup = require('../services/placeCleanup.service');
 const { requireSuperAdmin } = require('../middleware/adminScope');
 
@@ -202,6 +204,18 @@ router.delete('/houses/:id/permanent', async (req, res, next) => {
   try {
     const r = await houses.removeInactiveHouse(req.params.id);
     audit(req, 'HOUSE_DELETE_PERMANENT', req.params.id, r);
+    ok(res, r);
+  } catch (e) { next(e); }
+});
+
+// Bütün kəndi bir kliklə nömrələ: { village?, city?, lat?, lng?, scheme?, maxDistanceM?, noStreet?, excludeStreets?, apply? }
+router.post('/villages/number', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const r = await villageNumber.numberVillage(body);
+    if (r.applied) {
+      audit(req, 'VILLAGE_NUMBER', null, { village: r.village.name, city: r.village.city, numbered: r.counts.numbered, streets: r.counts.streets });
+    }
     ok(res, r);
   } catch (e) { next(e); }
 });
