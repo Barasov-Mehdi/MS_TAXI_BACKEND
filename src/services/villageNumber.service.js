@@ -22,6 +22,7 @@ const knownPlaces = require('./knownPlace.service');
 const localOsm = require('./localOsm.service');
 const houseAdmin = require('./houseAdmin.service');
 const { mergeChains, orderChains, projectOnChains } = require('./streetRenumber.service');
+const { yardSmall } = require('../utils/yardBuildings');
 
 const AREA_R = { city: 6000, town: 4000, village: 2500, suburb: 1500, hamlet: 1200, neighbourhood: 1000, quarter: 1000, isolated_dwelling: 400 };
 const SETTLEMENT_TYPES = new Set(Object.keys(AREA_R));
@@ -138,29 +139,9 @@ async function numberVillage(body) {
   const small = [];
   let blds = all;
   if (o.skipSmall) {
-    const cell = YARD_M;
-    const grid = new Map();
-    all.forEach((b) => {
-      const k = `${Math.floor(b.xy[0] / cell)}:${Math.floor(b.xy[1] / cell)}`;
-      if (!grid.has(k)) grid.set(k, []);
-      grid.get(k).push(b);
-    });
-    const isAux = (b) => {
-      if (!b.area || b.area >= o.smallMaxM2) return false; // sahə bilinmir və ya kifayət qədər böyükdür
-      const cx = Math.floor(b.xy[0] / cell);
-      const cy = Math.floor(b.xy[1] / cell);
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          const list = grid.get(`${cx + dx}:${cy + dy}`) || [];
-          for (const a of list) {
-            if (a !== b && a.area >= b.area * BIG_RATIO && Math.hypot(a.xy[0] - b.xy[0], a.xy[1] - b.xy[1]) <= YARD_M) return true;
-          }
-        }
-      }
-      return false;
-    };
+    const aux = yardSmall(all, { maxM2: o.smallMaxM2, yardM: YARD_M, ratio: BIG_RATIO });
     blds = [];
-    all.forEach((b) => (isAux(b) && !o.includeIds.has(b.osmId) ? small : blds).push(b));
+    all.forEach((b) => (aux.has(b) && !o.includeIds.has(b.osmId) ? small : blds).push(b));
   }
   // Admin önbaxışda "ev deyil" dedikləri
   const removed = blds.filter((b) => o.excludeIds.has(b.osmId));
@@ -212,7 +193,7 @@ async function numberVillage(body) {
   const unassigned = [];
   blds.forEach((b) => {
     const exist = byOsmId.get(`auto:${b.osmId}`) || byOsmId.get(`osm:${b.osmId}`);
-    if (exist && exist.active === false) {
+    if (exist && exist.active === false && exist.numberedBy !== 'village') {
       // Admin gizlədib (ev deyil): gizli qalır
       kept.push({ id: b.osmId, lat: b.center[1], lng: b.center[0], number: '', street: '', hidden: true });
       return;
@@ -392,12 +373,23 @@ async function numberVillage(body) {
     const e = byOsmId.get(id);
     return e && editable(e);
   });
-  if (hideIds.length) {
-    await KnownPlace.updateMany({ osmId: { $in: hideIds }, source: 'auto' }, { $set: { active: false, edited: true } });
+  // Köhnə nömrələr: bu kənddəki avtomatik qeyd bu dəfə yazılmadısa (bina küçəyə bağlanmadı, köhnə id, başqa alət)
+  // onun nömrəsi yenisi ilə TƏKRAR olardı ("Aydın Muradov 13" iki dəfə) — gizlədilir.
+  const written = new Set(houses.map((h) => `auto:${h.id}`));
+  const hideSet = new Set(hideIds);
+  existing.forEach((e) => {
+    if (!e.osmId || written.has(e.osmId) || hideSet.has(e.osmId) || !editable(e) || !e.houseNumber) return;
+    if (!e.location || !belongs(P(e.location.coordinates))) return;
+    hideSet.add(e.osmId);
+  });
+  const toHide = [...hideSet];
+  if (toHide.length) {
+    // numberedBy: 'village' qalır — növbəti hesablamada bina yenə yoxlanır (admin gizlətdikləri isə toxunulmaz)
+    await KnownPlace.updateMany({ osmId: { $in: toHide }, source: 'auto' }, { $set: { active: false, edited: true, numberedBy: 'village' } });
   }
   knownPlaces.clearHouseCache();
   knownPlaces.clearSearchCache();
-  return { ...result, applied: true, hidden: hideIds.length };
+  return { ...result, applied: true, hidden: toHide.length, stale: toHide.length - hideIds.length };
 }
 
 module.exports = { numberVillage, resolveVillage };

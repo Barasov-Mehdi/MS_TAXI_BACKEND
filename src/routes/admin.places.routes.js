@@ -17,8 +17,11 @@
  *  GET    /admin/known-places/houses/area?lat&lng   nöqtənin kəndi / şəhəri + yaxın kəndlər
  *  POST   /admin/known-places/houses/purge-inactive { scope: 'box'|'all', box?, apply? }  gizli evləri say / birdəfəlik sil
  *  GET    /admin/known-places/houses/area?lat&lng   nöqtənin kəndi / şəhəri + yaxın kəndlər
+ *  POST   /admin/known-places/houses/duplicates { scope, box?, filters }  təkrar nömrələr (eyni kənd + küçə + nömrə)
+ *  POST   /admin/known-places/houses/duplicates/resolve { removeIds, mode: 'delete'|'hide' }
  *  POST   /admin/known-places/houses/purge  { scope, box?, filters, apply?, sampleLimit? }  filtrə görə say / birdəfəlik sil
  *  DELETE /admin/known-places/houses/:id/permanent   tək gizli evi birdəfəlik sil
+ *  POST   /admin/known-places/houses/delete-many { ids }  xəritədə seçilmiş evləri birdəfəlik sil (hər mənbə)
  *  POST   /admin/known-places/villages/number   bütün kəndi bir kliklə nömrələ (önbaxış / tətbiq)
  *  POST   /admin/known-places/streets/renumber  küçə boyu bütün evləri nömrələ (önbaxış / tətbiq):
  *           { street, area?, key?, scheme?: 'odd-even'|'sequential', start?, reverse?, swapSides?,
@@ -43,6 +46,7 @@ const { ok, AppError } = require('../utils/errors');
 const { AuditLog } = require('../models');
 const knownPlaces = require('../services/knownPlace.service');
 const houses = require('../services/houseAdmin.service');
+const houseDups = require('../services/houseDuplicates.service');
 const streetRenumber = require('../services/streetRenumber.service');
 const villageNumber = require('../services/villageNumber.service');
 const cleanup = require('../services/placeCleanup.service');
@@ -199,7 +203,35 @@ router.post('/houses/purge', async (req, res, next) => {
   } catch (e) { return next(e); }
 });
 
+// Təkrar nömrələr: eyni şəhər + kənd + küçə + nömrə ilə bir neçə görünən ev
+// { scope: 'box'|'all', box?, filters: {city, village, street} }
+router.post('/houses/duplicates', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    ok(res, await houseDups.findDuplicates({ scope: body.scope === 'all' ? 'all' : 'box', box: body.box, filters: body.filters || {} }));
+  } catch (e) { next(e); }
+});
+
+// Artıqları həll et: { removeIds: [...], mode: 'delete'|'hide' }
+router.post('/houses/duplicates/resolve', async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const r = await houseDups.resolveDuplicates({ removeIds: body.removeIds, mode: body.mode });
+    audit(req, 'HOUSE_DUPLICATES_RESOLVE', null, { mode: r.mode, requested: r.requested, changed: r.changed });
+    ok(res, r);
+  } catch (e) { next(e); }
+});
+
 // Tək gizli evi birdəfəlik sil
+router.post('/houses/delete-many', async (req, res, next) => {
+  try {
+    const ids = (req.body && req.body.ids) || [];
+    const r = await houses.deleteHouses(ids);
+    audit(req, 'HOUSE_DELETE_MANY', null, { requested: r.requested, deleted: r.deleted });
+    ok(res, r);
+  } catch (e) { next(e); }
+});
+
 router.delete('/houses/:id/permanent', async (req, res, next) => {
   try {
     const r = await houses.removeInactiveHouse(req.params.id);

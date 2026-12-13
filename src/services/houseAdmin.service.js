@@ -540,4 +540,21 @@ async function removeInactiveHouse(id) {
   return { id, deleted: true };
 }
 
-module.exports = { areaAt, addressOf, areaOfDoc, purgeHouses, houseFilter, purgeInactive, removeInactiveHouse, housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };
+/**
+ * Xəritədə seçilmiş evləri BİRDƏFƏLİK silmək (hansı mənbədən olursa olsun: əl ilə, avtomatik, OSM).
+ * Avtomatik / OSM binası silinəndən sonra həmin yer yenidən nömrələnəndə (küçə / kənd aləti) bina təkrar gələ bilər.
+ */
+async function deleteHouses(ids) {
+  const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter((id) => mongoose.isValidObjectId(id));
+  if (!list.length) throw new AppError('VALIDATION_ERROR', 'Ev seçilməyib', 400);
+  if (list.length > 5000) throw new AppError('VALIDATION_ERROR', 'Bir dəfəyə ən çox 5000 ev silmək olar', 400);
+  const docs = await KnownPlace.find({ _id: { $in: list }, kind: 'address' }).select('location').lean();
+  if (!docs.length) return { requested: list.length, deleted: 0 };
+  const r = await KnownPlace.deleteMany({ _id: { $in: docs.map((d) => d._id) }, kind: 'address' });
+  docs.forEach((d) => knownPlaces.forgetHouseTileAt(d.location && d.location.coordinates));
+  knownPlaces.clearHouseCache();
+  knownPlaces.clearSearchCache();
+  return { requested: list.length, deleted: r.deletedCount || 0 };
+}
+
+module.exports = { deleteHouses, areaAt, addressOf, areaOfDoc, purgeHouses, houseFilter, purgeInactive, removeInactiveHouse, housesInBox, streetsNear, streetLinesNear, createHouse, updateHouse, confirmHouses, parseBox, MAX_BOX_DEG, settlementName };

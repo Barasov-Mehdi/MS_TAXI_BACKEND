@@ -21,6 +21,8 @@ const { normalizeText, tokensOf, escapeRegex } = require('../utils/placeText');
 const knownPlaces = require('./knownPlace.service');
 const houseAdmin = require('./houseAdmin.service');
 const osmImport = require('./osmStreetImport.service');
+const localOsm = require('./localOsm.service');
+const { yardSmall } = require('../utils/yardBuildings');
 
 const DEFAULT_MAX_M = 70; // evin küçə xəttindən ən çox məsafəsi (həyətin dərinliyi daxil)
 const MAX_MAX_M = 200;
@@ -417,10 +419,16 @@ const baseNumber = (n) => {
   return m ? Number(m[1]) : null;
 };
 
-/** Bu ev avtomatik nömrələnə bilərmi (includeManual: false olanda): yalnız təxmini, admin toxunmamış evlər. */
+/**
+ * Bu ev avtomatik nömrələnə bilərmi (includeManual: false olanda): bütün AVTOMATİK evlər — əvvəlki toplu
+ * nömrələmə, "Küçə" və "Bütün kənd" alətlərinin nəticəsi daxil. Toxunulmaz: admin-in əl ilə əlavə etdiyi evlər
+ * və OSM-də real nömrəsi olan binalar.
+ */
 function isAutoEditable(p) {
-  return p.source === 'auto' && p.estimated !== false && p.edited !== true;
+  return p.source === 'auto';
 }
+
+const bareOsmId = (h) => h.bOsm || String(h.osmId || '').replace(/^(auto|osm):/, '');
 
 function cleanOptions(body) {
   const street = String(body.street || '').trim().replace(/\s+/g, ' ');
@@ -441,6 +449,15 @@ function cleanOptions(body) {
     includeManual: !!body.includeManual,
     // Admin önbaxışda işarəni götürdüyü evlər: nömrələnmir, bazaya yazılmır (qalanlar ardıcıl nömrələnir)
     exclude: new Set((Array.isArray(body.excludeIds) ? body.excludeIds : []).slice(0, 20000).map(String)),
+    // Kiçik tikili sayılıb, amma admin "bu evdir" dedi
+    include: new Set((Array.isArray(body.includeIds) ? body.includeIds : []).slice(0, 20000).map(String)),
+    // Ünvan: admin yazıbsa (şəhər → kənd) o, yoxsa küçənin yerinə görə avtomatik
+    city: String(body.city || '').trim().replace(/\s+/g, ' ').slice(0, 100),
+    village: String(body.village || '').trim().replace(/\s+/g, ' ').slice(0, 100),
+    // Küçə boyu bazada olmayan binalar da (yerli xəritə faylları: OSM + Microsoft) götürülür
+    fill: body.fill !== false,
+    skipSmall: body.skipSmall !== false,
+    smallMaxM2: Math.min(300, Math.max(10, Number(body.smallMaxM2) || 60)),
     apply: body.apply === true,
   };
 }
@@ -564,7 +581,10 @@ async function renumberStreet(body) {
     // Kənd / şəhər: admin bölgə yazıbsa və kənd adıdırsa o, yoxsa küçənin ortasına görə
     houseAdmin.areaAt({ lat: lat0, lng: lng0 }).catch(() => ({ village: '', city: '' })),
   ]);
-  if (!houses.length) {
+  // Yerli xəritə faylları bu ərazini əhatə edirsə binalar aşağıda (fill) götürülür — bazaya əvvəlcədən yazılmır
+  const localIdx = o.fill ? await localOsm.loadIndex().catch(() => []) : [];
+  const localHit = localIdx.some((r) => r.bbox && !(r.bbox[2] < minLng || r.bbox[0] > maxLng || r.bbox[3] < minLat || r.bbox[1] > maxLat));
+  if (!houses.length && !localHit) {
     // Küçənin yanında ev yoxdur (baza boşdur): binalar OpenStreetMap-dən yüklənir
     let n = 0;
     try {
@@ -611,15 +631,60 @@ async function renumberStreet(body) {
       ordered.length ? ordered[ordered.length - 1].pts[ordered[ordered.length - 1].pts.length - 1] : startXY
     ).chains;
   }
-  const others = otherLines.filter((l) => groupKey(l) !== group.key).map((l) => l.geometry.coordinates.map(P.xy));
   const streetName = group.name;
   const wantStreet = normalizeText(streetName);
   const wantCore = coreTokens(streetName);
+  // Rəqib küçələr: başqa ADLI küçələr (eyni küçənin əvvəl çəkilmiş / OSM xətti rəqib deyil)
+  const others = otherLines
+    .filter((l) => groupKey(l) !== group.key && normalizeText(l.name) !== wantStreet)
+    .map((l) => l.geometry.coordinates.map(P.xy));
+
+  // ---- Yerli xəritə binaları: bazada OLMAYAN binalar da nömrələnir (önbaxışda virtual, tətbiqdə yazılır).
+  //      Həyətdəki kiçik tikililər (köşk, kamelya…) ayrılır. Gizlədilmiş binalar geri gəlmir.
+  const smallIds = new Set();
+  if (o.fill && localHit) {
+    let data = null;
+    try {
+      data = await localOsm.areaData([minLng - padLng, minLat - padLat, maxLng + padLng, maxLat + padLat]);
+    } catch (_) {
+      data = null;
+    }
+    const all = ((data && data.buildings) || []).map((b) => ({ ...b, xy: P.xy(b.center) }));
+    if (o.skipSmall) yardSmall(all, { maxM2: o.smallMaxM2 }).forEach((b) => smallIds.add(String(b.osmId)));
+    const near = all.filter((b) => {
+      const pr = projectOnChains(b.xy, ordered);
+      return pr && pr.d <= o.maxDistanceM;
+    });
+    const have = new Set(houses.map((h) => h.osmId).filter(Boolean));
+    const ask = near.flatMap((b) => [`auto:${b.osmId}`, `osm:${b.osmId}`]).filter((id) => !have.has(id));
+    for (let i = 0; i < ask.length; i += 5000) {
+      // Gizli (active: false) qeydlər də sayılır — admin "ev deyil" deyibsə bina yenidən gəlmir
+      // eslint-disable-next-line no-await-in-loop
+      const rows = await KnownPlace.find({ osmId: { $in: ask.slice(i, i + 5000) } }).select('osmId').lean().catch(() => []);
+      (rows || []).forEach((r) => have.add(r.osmId));
+    }
+    near.forEach((b) => {
+      if (have.has(`auto:${b.osmId}`) || have.has(`osm:${b.osmId}`)) return;
+      const real = b.number && String(b.number).trim();
+      houses.push({
+        _id: null,
+        fresh: true,
+        bOsm: String(b.osmId),
+        osmId: real ? `osm:${b.osmId}` : `auto:${b.osmId}`,
+        source: real ? 'osm' : 'auto',
+        estimated: !real,
+        street: real ? b.street || '' : '',
+        houseNumber: real || '',
+        location: { type: 'Point', coordinates: b.center },
+      });
+    });
+  }
 
   // ---- Evlərin seçimi
   const take = [];
   const kept = [];
   const excluded = [];
+  const small = [];
   const reserved = new Set();
   houses.forEach((h) => {
     if (!h.location || !Array.isArray(h.location.coordinates)) return;
@@ -629,7 +694,7 @@ async function renumberStreet(body) {
     // Başqa ADLI küçə daha yaxındırsa — ev o küçənindir (adsız yollar nəzərə alınmır: əsas səhvin səbəbi bu idi)
     if (nearestOther(xy, others) + COMPETITOR_SLACK_M < pr.d) return;
     const row = {
-      id: String(h._id),
+      id: h._id ? String(h._id) : `b:${h.bOsm}`,
       lng: h.location.coordinates[0],
       lat: h.location.coordinates[1],
       oldStreet: h.street || '',
@@ -640,6 +705,11 @@ async function renumberStreet(body) {
       distanceM: Math.round(pr.d),
       doc: h,
     };
+    if (h.source === 'auto' && smallIds.has(bareOsmId(h)) && !o.include.has(row.id) && !o.exclude.has(row.id)) {
+      // Həyətdəki kiçik tikili: nömrələnmir (əvvəl nömrə verilibsə tətbiqdə gizlədilir)
+      small.push(row);
+      return;
+    }
     if (o.exclude.has(row.id)) {
       // İşarəsi götürülüb: toxunulmur, nömrə tutmur
       excluded.push(row);
@@ -698,6 +768,8 @@ async function renumberStreet(body) {
       changed: changedRows.length,
       kept: kept.length,
       excluded: excluded.length,
+      small: small.length,
+      fresh: take.filter((r) => r.doc.fresh).length,
       wrongStreetFixed: take.filter((r) => normalizeText(r.oldStreet) !== wantStreet).length,
     },
     houses: take.slice(0, PREVIEW_LIMIT).map((r) => ({
@@ -720,6 +792,8 @@ async function renumberStreet(body) {
       houseNumber: r.oldNumber,
       source: r.source,
     })),
+    // Həyətdəki kiçik tikililər (xəritədə boz nöqtə, "Bu evdir" ilə qaytarılır)
+    small: small.slice(0, PREVIEW_LIMIT).map((r) => ({ id: r.id, lat: r.lat, lng: r.lng, oldNumber: r.oldNumber })),
     // İşarəsi götürülmüş evlər (xəritədə boz göstərilir, yenidən işarələmək olar)
     excluded: excluded.slice(0, PREVIEW_LIMIT).map((r) => ({
       id: r.id,
@@ -730,21 +804,58 @@ async function renumberStreet(body) {
       along: Math.round(r.along),
     })),
     applied: false,
+    area: null,
     // Bu sorğuda OSM-dən nə yükləndi (panel göstərir)
     osmNote,
   };
-  if (!o.apply || !take.length) return result;
+  // Ünvan: admin şəhər / kənd yazıbsa — o (kənd boşdursa ev şəhərin özündədir), yoxsa küçənin yerinə görə
+  const areaParts = o.city || o.village
+    ? { village: o.village, city: o.city || (area && area.city) || '' }
+    : { village: (area && area.village) || '', city: (area && area.city) || '' };
+  result.area = { village: areaParts.village || '', city: areaParts.city || '' };
+  if (!o.apply || (!take.length && !small.length)) return result;
 
   // ---- Bazaya yazmaq
-  const areaParts = { village: (area && area.village) || '', city: (area && area.city) || '' };
   const areaText = houseAdmin.addressOf(areaParts, streetName);
+  const now = new Date();
   const ops = take.map((r) => {
     const name = `${streetName} ${r.newNumber}`;
+    if (r.doc.fresh) {
+      // Bazada olmayan bina: yeni ev kimi yazılır
+      return {
+        updateOne: {
+          filter: { osmId: `auto:${r.doc.bOsm}` },
+          update: {
+            $set: {
+              kind: 'address',
+              category: 'house',
+              name: name.slice(0, 200),
+              street: streetName.slice(0, 200),
+              houseNumber: r.newNumber,
+              address: areaText || '',
+              village: areaParts.village || undefined,
+              city: areaParts.city || undefined,
+              tokens: tokensOf(name, areaText, streetName, r.newNumber).slice(0, 60),
+              source: 'auto',
+              estimated: false,
+              edited: true,
+              numberedBy: 'street',
+              active: true,
+              rank: 1,
+              location: { type: 'Point', coordinates: [r.lng, r.lat] },
+            },
+            $setOnInsert: { osmId: `auto:${r.doc.bOsm}`, importedAt: now },
+          },
+          upsert: true,
+        },
+      };
+    }
     return {
       updateOne: {
         filter: { _id: r.doc._id },
         update: {
           $set: {
+            ...(r.doc.source === 'auto' ? { numberedBy: 'street' } : {}),
             street: streetName.slice(0, 200),
             houseNumber: r.newNumber,
             name: name.slice(0, 200),
@@ -759,11 +870,62 @@ async function renumberStreet(body) {
       },
     };
   });
+  // OSM-də real nömrəsi olan yeni binalar da bazaya düşür (toxunulmaz qalırlar)
+  kept.filter((r) => r.doc.fresh && r.doc.source === 'osm').forEach((r) => {
+    const name = `${r.oldStreet || streetName} ${r.oldNumber}`;
+    ops.push({
+      updateOne: {
+        filter: { osmId: r.doc.osmId },
+        update: {
+          $setOnInsert: {
+            osmId: r.doc.osmId,
+            kind: 'address',
+            category: 'house',
+            name: name.slice(0, 200),
+            street: (r.oldStreet || streetName).slice(0, 200),
+            houseNumber: String(r.oldNumber).slice(0, 200),
+            address: areaText || '',
+            ...(areaText ? { village: areaParts.village || undefined, city: areaParts.city || undefined } : {}),
+            tokens: tokensOf(name, areaText, r.oldStreet || streetName).slice(0, 60),
+            source: 'osm',
+            active: true,
+            rank: 1,
+            location: { type: 'Point', coordinates: [r.lng, r.lat] },
+            importedAt: now,
+          },
+        },
+        upsert: true,
+      },
+    });
+  });
   for (let i = 0; i < ops.length; i += 1000) {
     // eslint-disable-next-line no-await-in-loop
     await KnownPlace.bulkWrite(ops.slice(i, i + 1000), { ordered: false });
   }
-  take.forEach((r) => knownPlaces.forgetHouseTileAt([r.lng, r.lat]));
+  // Kiçik tikililərə əvvəl verilmiş nömrələr gizlədilir
+  const hide = small.filter((r) => r.doc._id).map((r) => r.doc._id);
+  if (hide.length) await KnownPlace.updateMany({ _id: { $in: hide }, source: 'auto' }, { $set: { active: false, edited: true } });
+  // Çəkilmiş küçə yadda qalır: sonra yanındakı küçə nömrələnəndə bu küçənin evləri ona keçmir
+  if (group.drawn) {
+    try {
+      await StreetLine.deleteMany({
+        osmId: { $regex: '^draw:' },
+        name: streetName,
+        geometry: { $geoIntersects: { $geometry: box } },
+      });
+      await StreetLine.create({
+        osmId: `draw:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`,
+        name: streetName.slice(0, 200),
+        highway: 'drawn',
+        address: houseAdmin.addressOf(areaParts, '') || '',
+        geometry: { type: 'LineString', coordinates: group.lines[0].geometry.coordinates },
+        importedAt: now,
+      });
+    } catch (_) {
+      /* xətt yazılmasa da nömrələr yazılıb */
+    }
+  }
+  [...take, ...small].forEach((r) => knownPlaces.forgetHouseTileAt([r.lng, r.lat]));
   knownPlaces.clearSearchCache();
   return { ...result, applied: true };
 }

@@ -101,3 +101,15 @@ test('filtr: nömrəsiz ("?") evlər', () => {
   expect(q.$and).toEqual([{ $or: [{ houseNumber: { $exists: false } }, { houseNumber: null }, { houseNumber: '' }] }]);
   expect(houses.houseFilter({ numbered: 'yes' }).q.$and).toEqual([{ houseNumber: { $type: 'string', $ne: '' } }]);
 });
+
+test('xəritədə seçilmiş evlər birdəfəlik silinir (hər mənbə: əl ilə, avtomatik); səhv id atılır', async () => {
+  mockCalls.length = 0;
+  const r = await houses.deleteHouses(['65a000000000000000000001', '65a000000000000000000002', 'səhv', '65a000000000000000000001']);
+  expect(r.requested).toBe(2);
+  expect(r.deleted).toBe(7);
+  const del = mockCalls.find((c) => c[0] === 'deleteMany')[1];
+  expect(del.kind).toBe('address');
+  // aktiv / gizli fərq etmir
+  expect(del.active).toBeUndefined();
+  await expect(houses.deleteHouses([])).rejects.toThrow('Ev seçilməyib');
+});

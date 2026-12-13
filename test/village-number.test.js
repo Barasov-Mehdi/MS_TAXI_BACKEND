@@ -118,6 +118,12 @@ test('əvvəlki toplu nömrələmə (edited: true) yenidən düzəlir; əl ilə 
   expect(r.houses.filter((h) => h.street === st.name).map((h) => h.number)).not.toContain('777');
   // Kiçik tikiliyə köhnə nömrə verilmişdi → gizlədilir
   expect(mockWrites.hidden.some((f) => f.osmId.$in.includes(`auto:${smallNow.id}`))).toBe(true);
+  // Köhnə qeyd başqa id ilə (bina bu dəfə yazılmadı) — eyni nömrə təkrar olmasın deyə gizlədilir
+  mockExisting.push({ _id: 'stale', osmId: 'auto:w-kohne-1', source: 'auto', edited: true, estimated: false, active: true, street: st.name, houseNumber: a.number, location: { coordinates: [a.lng + 0.00001, a.lat] } });
+  mockWrites.hidden.length = 0;
+  await numberVillage({ village: 'Yuxarı Tala', city: 'Zaqatala', apply: true });
+  expect(mockWrites.hidden.some((f) => f.osmId.$in.includes('auto:w-kohne-1'))).toBe(true);
+  expect(mockWrites.hidden.some((f) => f.osmId.$in.includes(`auto:${a.id}`))).toBe(false);
   const w = mockWrites.houses.find((op) => op.updateOne.filter.osmId === `auto:${a.id}`).updateOne.update.$set;
   expect(w.numberedBy).toBe('village');
   mockExisting = [];
