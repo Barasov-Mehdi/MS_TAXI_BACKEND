@@ -20,6 +20,7 @@ const { AppError } = require('../utils/errors');
 const { normalizeText, tokensOf } = require('../utils/placeText');
 const knownPlaces = require('./knownPlace.service');
 const localOsm = require('./localOsm.service');
+const { normStreet } = require('./streetKey');
 const houseAdmin = require('./houseAdmin.service');
 const { mergeChains, orderChains, projectOnChains } = require('./streetRenumber.service');
 const { yardSmall } = require('../utils/yardBuildings');
@@ -106,6 +107,10 @@ const baseNum = (n) => {
   return m ? Number(m[1]) : null;
 };
 
+// Küçə açarı: "Məhərrəm Əsgərov" = "Məhərrəm Əsgərov küç." = "Məhərrəm Əsgərov küçəsi" (əl ilə yazılan nömrələr
+// avtomatik küçə adı ilə fərqli yazılsa da rezerv olunur — təkrar nömrə yaranmır)
+const streetKey = (s) => normStreet(s);
+
 async function numberVillage(body) {
   const o = cleanOptions(body || {});
   const r = await resolveVillage(o);
@@ -153,7 +158,7 @@ async function numberVillage(body) {
     coordinates: [[[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[2], bbox[3]], [bbox[0], bbox[3]], [bbox[0], bbox[1]]]],
   };
   const existing = await KnownPlace.find({ kind: 'address', location: { $geoWithin: { $geometry: box } } })
-    .select('osmId source estimated edited active street houseNumber location numberedBy')
+    .select('osmId name source estimated edited active street houseNumber location numberedBy')
     .limit(50000)
     .lean();
   const byOsmId = new Map(existing.filter((e) => e.osmId).map((e) => [e.osmId, e]));
@@ -173,11 +178,12 @@ async function numberVillage(body) {
   const reserve = (street, n) => {
     const b = baseNum(n);
     if (b == null) return;
-    const k = norm(street);
+    const k = streetKey(street);
+    if (!k) return;
     if (!reserved.has(k)) reserved.set(k, new Set());
     reserved.get(k).add(b);
   };
-  manual.forEach((e) => reserve(e.street, e.houseNumber));
+  manual.forEach((e) => reserve(e.street || houseAdmin.streetFromName(e.name, e.houseNumber), e.houseNumber));
 
   // ---- Küçələr (adlı) → zəncirlər, kənd mərkəzinə yaxın ucdan
   const streets = data.streets
@@ -220,7 +226,7 @@ async function numberVillage(body) {
   // ---- Nömrələmə
   const houses = [];
   const numberList = (list, streetName, sideOf) => {
-    const taken = reserved.get(norm(streetName)) || new Set();
+    const taken = reserved.get(streetKey(streetName)) || new Set();
     const next = (n, step) => {
       let v = n;
       while (taken.has(v)) v += step;

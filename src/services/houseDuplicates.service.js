@@ -20,14 +20,7 @@ const FETCH_LIMIT = 200000;
 const GROUP_LIMIT = 3000;
 const MAX_REMOVE = 20000;
 
-// "Aydın Muradov küç." = "Aydın Muradov küçəsi" = "aydin muradov"
-const STREET_WORDS = new Set(['kuc', 'kuce', 'kucesi', 'kucasi', 'kuc.', 'dongesi', 'dongə', 'pr', 'prospekti', 'prospekt', 'ulica', 'ул', 'улица']);
-const normStreet = (s) =>
-  normalizeText(s)
-    .split(' ')
-    .filter((w) => w && !STREET_WORDS.has(w))
-    .join(' ');
-const normNum = (n) => normalizeText(n).replace(/\s+/g, '');
+const { normStreet, normNum } = require('./streetKey');
 const normArea = (s) => normalizeText(s);
 
 function rank(p) {
@@ -107,10 +100,14 @@ async function findDuplicates({ scope, box, filters = {} } = {}) {
     };
   }
   const and = [];
+  const noVillage = [{ village: { $exists: false } }, { village: null }, { village: '' }];
   if (filters.street) and.push({ $or: [{ street: azRegex(filters.street) }, { name: azRegex(filters.street) }] });
-  if (filters.village) and.push({ $or: [{ village: azRegex(filters.village) }, { address: azRegex(filters.village) }] });
-  if (filters.city) and.push({ $or: [{ city: azRegex(filters.city) }, { address: azRegex(filters.city) }] });
+  // Kəndi yazılmayan köhnə qeydlər də gətirilir — kəndi yerinə görə tapılıb aşağıda yoxlanılır
+  if (filters.village) and.push({ $or: [{ village: azRegex(filters.village) }, { address: azRegex(filters.village) }, ...noVillage] });
+  if (filters.city) and.push({ $or: [{ city: azRegex(filters.city) }, { address: azRegex(filters.city) }, ...noVillage] });
   if (and.length) q.$and = and;
+  const villageRe = filters.village ? azRegex(filters.village) : null;
+  const cityRe = filters.city ? azRegex(filters.city) : null;
 
   const rows = await KnownPlace.find(q)
     .select('name street houseNumber village city address source osmId edited estimated numberedBy location updatedAt importedAt')
@@ -126,6 +123,8 @@ async function findDuplicates({ scope, box, filters = {} } = {}) {
     if (!n || !s) continue;
     // eslint-disable-next-line no-await-in-loop
     const a = await areaOf(p);
+    if (villageRe && !villageRe.test(a.village)) continue;
+    if (cityRe && !cityRe.test(a.city)) continue;
     p.area = a;
     p.street = street;
     const key = `${normArea(a.city)}|${normArea(a.village)}|${s}|${n}`;
@@ -172,6 +171,7 @@ async function findDuplicates({ scope, box, filters = {} } = {}) {
     totalGroups: out.length,
     extra, // silinsə / gizlədilsə qalan təkrar sayı
     scanned: rows.length,
+    unknownArea: rows.filter((p) => p.area && !p.area.village).length, // kəndi tapılmayan evlər
     truncated: rows.length >= FETCH_LIMIT,
   };
 }
