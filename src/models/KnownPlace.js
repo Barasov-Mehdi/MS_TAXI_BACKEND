@@ -33,6 +33,8 @@ const knownPlaceSchema = new mongoose.Schema(
     // alt sətir (address) bunlardan qurulur: "Yuxarı Tala, Zaqatala", axtarışda da kənd adı ilə ayrılır.
     city: { type: String, default: undefined, maxlength: 100 },
     village: { type: String, default: undefined, maxlength: 100 },
+    // Kim nömrələyib: 'village' — "Bütün kəndi bir kliklə" aləti (yenidən hesablananda dəyişə bilər)
+    numberedBy: { type: String, enum: ['village', 'street'], default: undefined },
     // Axtarış üçün sadələşdirilmiş sözlər (ad + alternativ adlar + ünvan)
     tokens: { type: [String], default: [] },
     // osm: OpenStreetMap; admin: əl ilə; auto: scripts/import-houses-auto.js (bina konturları + təxmini nömrə)

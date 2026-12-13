@@ -408,6 +408,8 @@ async function updateHouse(id, body) {
   fill(place, next, area);
   if (body && body.active !== undefined) place.active = !!body.active;
   if (place.source === 'osm' || place.source === 'auto') place.edited = true;
+  // Admin əl ilə düzəltdi: artıq alətin nəticəsi deyil ("Kəndi hesabla" redo:false olanda toxunmur)
+  if (place.numberedBy) place.numberedBy = undefined;
   // Admin avtomatik evi yoxlayıb düzəltdi / təsdiqlədi: nömrə artıq təxmini deyil
   if (place.source === 'auto') place.estimated = false;
   await place.save();

@@ -26,8 +26,15 @@ const { mergeChains, orderChains, projectOnChains } = require('./streetRenumber.
 const AREA_R = { city: 6000, town: 4000, village: 2500, suburb: 1500, hamlet: 1200, neighbourhood: 1000, quarter: 1000, isolated_dwelling: 400 };
 const SETTLEMENT_TYPES = new Set(Object.keys(AREA_R));
 const DEFAULT_MAX_M = 60;
-const NEAR_MANUAL_M = 8; // bu məsafədə əl ilə yazılmış ev varsa — bina artıq nömrələnib
+// Bu məsafədə əl ilə yazılmış ev varsa — bina artıq nömrələnib (admin damın kənarına da klikləyə bilər:
+// binanın mərkəzindən 10+ m uzaq ola bilər — ikinci dəfə nömrələnməsin)
+const NEAR_MANUAL_M = 12;
 const PREVIEW_HOUSES = 6000;
+// Həyətdəki kiçik tikili (köşk, kamelya, çardaq, tövlə): sahəsi bu həddən kiçikdir VƏ yaxınlıqda (YARD_M)
+// ondan ən azı BIG_RATIO dəfə böyük bina (əsas ev) var → nömrələnmir
+const DEFAULT_SMALL_M2 = 60;
+const YARD_M = 30;
+const BIG_RATIO = 2;
 
 const metersPerDeg = (lat) => ({ kx: 111320 * Math.cos((lat * Math.PI) / 180), ky: 110540 });
 const norm = (s) => normalizeText(s || '');
@@ -79,6 +86,16 @@ function cleanOptions(body) {
     scheme: body.scheme === 'sequential' ? 'sequential' : 'odd-even',
     noStreet: body.noStreet === 'village' ? 'village' : 'skip',
     excludeStreets: new Set((Array.isArray(body.excludeStreets) ? body.excludeStreets : []).map(norm)),
+    // Həyətdəki kiçik tikililəri say(ma): standart — saymır
+    skipSmall: body.skipSmall !== false,
+    smallMaxM2: Math.min(150, Math.max(10, Number(body.smallMaxM2) || DEFAULT_SMALL_M2)),
+    // Admin önbaxışda "bu ev deyil" / "bu evdir" dedikləri (binanın id-si)
+    excludeIds: new Set((Array.isArray(body.excludeIds) ? body.excludeIds : []).map(String)),
+    includeIds: new Set((Array.isArray(body.includeIds) ? body.includeIds : []).map(String)),
+    // Yenidən et: bütün AVTOMATİK evlər (əvvəlki toplu nömrələmə, "Küçə" rejimi, düzəldilmiş avtomatik evlər daxil)
+    // yenidən nömrələnir. Yalnız admin-in ƏL İLƏ əlavə etdiyi evlər, gizlədilmiş evlər və OSM real nömrələri qalır.
+    // false: admin-in düzəltdiyi avtomatik evlər də toxunulmaz (yalnız bu alətin əvvəlki nəticəsi yenilənir).
+    redo: body.redo !== false,
     apply: body.apply === true,
   };
 }
@@ -115,7 +132,39 @@ async function numberVillage(body) {
     if (dOwn > R) return false;
     return !settlements.some((s) => s !== own && norm(s.name) !== norm(place.name) && Math.hypot(xy[0] - s.xy[0], xy[1] - s.xy[1]) < dOwn);
   };
-  const blds = data.buildings.map((b) => ({ ...b, xy: P(b.center) })).filter((b) => belongs(b.xy));
+  const all = data.buildings.map((b) => ({ ...b, xy: P(b.center) })).filter((b) => belongs(b.xy));
+
+  // ---- Həyətdəki kiçik tikililər: yanında (30 m) ən azı 2 dəfə böyük bina varsa — əsas ev odur, kiçik nömrələnmir
+  const small = [];
+  let blds = all;
+  if (o.skipSmall) {
+    const cell = YARD_M;
+    const grid = new Map();
+    all.forEach((b) => {
+      const k = `${Math.floor(b.xy[0] / cell)}:${Math.floor(b.xy[1] / cell)}`;
+      if (!grid.has(k)) grid.set(k, []);
+      grid.get(k).push(b);
+    });
+    const isAux = (b) => {
+      if (!b.area || b.area >= o.smallMaxM2) return false; // sahə bilinmir və ya kifayət qədər böyükdür
+      const cx = Math.floor(b.xy[0] / cell);
+      const cy = Math.floor(b.xy[1] / cell);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const list = grid.get(`${cx + dx}:${cy + dy}`) || [];
+          for (const a of list) {
+            if (a !== b && a.area >= b.area * BIG_RATIO && Math.hypot(a.xy[0] - b.xy[0], a.xy[1] - b.xy[1]) <= YARD_M) return true;
+          }
+        }
+      }
+      return false;
+    };
+    blds = [];
+    all.forEach((b) => (isAux(b) && !o.includeIds.has(b.osmId) ? small : blds).push(b));
+  }
+  // Admin önbaxışda "ev deyil" dedikləri
+  const removed = blds.filter((b) => o.excludeIds.has(b.osmId));
+  if (removed.length) blds = blds.filter((b) => !o.excludeIds.has(b.osmId));
 
   // ---- Bazada artıq olan evlər (sahədə)
   const box = {
@@ -123,14 +172,22 @@ async function numberVillage(body) {
     coordinates: [[[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[2], bbox[3]], [bbox[0], bbox[3]], [bbox[0], bbox[1]]]],
   };
   const existing = await KnownPlace.find({ kind: 'address', location: { $geoWithin: { $geometry: box } } })
-    .select('osmId source estimated edited active street houseNumber location')
+    .select('osmId source estimated edited active street houseNumber location numberedBy')
     .limit(50000)
     .lean();
   const byOsmId = new Map(existing.filter((e) => e.osmId).map((e) => [e.osmId, e]));
-  const manual = existing.filter(
-    (e) => e.active !== false && e.houseNumber && (e.source === 'admin' || e.source === 'osm' || e.edited === true || e.estimated === false)
-  );
-  const manualXY = manual.map((e) => ({ ...e, xy: P(e.location.coordinates) }));
+  /**
+   * Avtomatik qeydi yenidən nömrələmək olarmı:
+   *  - bu alətin əvvəlki nəticəsi (numberedBy: 'village') — həmişə;
+   *  - heç kim toxunmayıb (təxmini) — həmişə;
+   *  - "yenidən et" (standart) — bütün avtomatik evlər (əvvəlki versiyanın toplu nömrələməsi edited: true yazırdı).
+   */
+  const editable = (e) =>
+    e.source === 'auto' && e.active !== false && (o.redo || e.numberedBy === 'village' || (e.edited !== true && e.estimated !== false));
+  // Toxunulmaz nömrələr: əl ilə əlavə olunan, OSM real nömrəsi, yenidən edilməyən avtomatik evlər
+  const manual = existing.filter((e) => e.active !== false && e.houseNumber && !editable(e) && (e.source !== 'auto' || e.edited === true || e.estimated === false));
+  // Yaxınlıq yoxlaması yalnız ƏL İLƏ əlavə olunan evlər üçün (onların bina id-si yoxdur; avtomatik / OSM qeydləri binaya id ilə bağlıdır)
+  const manualXY = manual.filter((e) => e.source === 'admin').map((e) => ({ ...e, xy: P(e.location.coordinates) }));
   const reserved = new Map(); // küçə açarı → Set(nömrə)
   const reserve = (street, n) => {
     const b = baseNum(n);
@@ -155,7 +212,12 @@ async function numberVillage(body) {
   const unassigned = [];
   blds.forEach((b) => {
     const exist = byOsmId.get(`auto:${b.osmId}`) || byOsmId.get(`osm:${b.osmId}`);
-    if (b.number || (exist && (exist.edited === true || exist.estimated === false || exist.source === 'osm'))) {
+    if (exist && exist.active === false) {
+      // Admin gizlədib (ev deyil): gizli qalır
+      kept.push({ id: b.osmId, lat: b.center[1], lng: b.center[0], number: '', street: '', hidden: true });
+      return;
+    }
+    if (b.number || (exist && !editable(exist) && (exist.edited === true || exist.estimated === false || exist.source === 'osm'))) {
       // OSM real nömrəsi var və ya admin artıq düzəldib — toxunulmur
       kept.push({ id: b.osmId, lat: b.center[1], lng: b.center[0], number: (exist && exist.houseNumber) || b.number || '', street: (exist && exist.street) || b.street || '' });
       if (b.number && b.street) reserve(b.street, b.number);
@@ -201,7 +263,7 @@ async function numberVillage(body) {
         n = even;
         even += 2;
       }
-      houses.push({ id: h.b.osmId, lat: h.b.center[1], lng: h.b.center[0], street: streetName, number: String(n), side: h.side || '' });
+      houses.push({ id: h.b.osmId, lat: h.b.center[1], lng: h.b.center[0], street: streetName, number: String(n), side: h.side || '', area: h.b.area || 0 });
     });
   };
   streets.forEach((st) => {
@@ -226,7 +288,9 @@ async function numberVillage(body) {
     streets: streetSummary,
     allStreets: data.streets.map((s) => s.name).sort((a, b) => a.localeCompare(b, 'az')),
     counts: {
-      buildings: blds.length,
+      buildings: all.length,
+      small: small.length,
+      removed: removed.length,
       numbered: houses.length,
       kept: kept.length,
       unassigned: o.noStreet === 'village' ? 0 : unassigned.length,
@@ -235,6 +299,9 @@ async function numberVillage(body) {
     houses: houses.slice(0, PREVIEW_HOUSES),
     unassigned: o.noStreet === 'village' ? [] : unassigned.slice(0, 3000).map((b) => ({ id: b.osmId, lat: b.center[1], lng: b.center[0] })),
     kept: kept.slice(0, 3000),
+    // Həyətdəki kiçik tikililər (nömrələnmir) — panel xəritədə kiçik boz kvadrat göstərir, klikləyib "bu evdir" demək olar
+    small: small.slice(0, 5000).map((b) => ({ id: b.osmId, lat: b.center[1], lng: b.center[0], area: b.area })),
+    removed: removed.slice(0, 3000).map((b) => ({ id: b.osmId, lat: b.center[1], lng: b.center[0] })),
     applied: false,
   };
   if (!o.apply || !houses.length) return result;
@@ -303,6 +370,8 @@ async function numberVillage(body) {
             // Admin önbaxışda yoxlayıb təsdiqlədi: təxmini deyil, avtomatik idxal üzərinə yazmır
             estimated: false,
             edited: true,
+            // Bu alətin nəticəsi: sonrakı "Kəndi hesabla" onu yenidən nömrələyə bilər (əl ilə düzəlişlərdən fərqli)
+            numberedBy: 'village',
             active: true,
             rank: 1,
             location: { type: 'Point', coordinates: [h.lng, h.lat] },
@@ -317,9 +386,18 @@ async function numberVillage(body) {
     // eslint-disable-next-line no-await-in-loop
     await KnownPlace.bulkWrite(ops.slice(i, i + 1000), { ordered: false });
   }
+  // Kiçik tikililər və admin-in "ev deyil" dedikləri: bazada köhnə avtomatik qeydi varsa gizlədilir
+  // (admin toxunmayıbsa). Gizli qeyd növbəti avtomatik idxalda da geri gəlmir.
+  const hideIds = [...small, ...removed].map((b) => `auto:${b.osmId}`).filter((id) => {
+    const e = byOsmId.get(id);
+    return e && editable(e);
+  });
+  if (hideIds.length) {
+    await KnownPlace.updateMany({ osmId: { $in: hideIds }, source: 'auto' }, { $set: { active: false, edited: true } });
+  }
   knownPlaces.clearHouseCache();
   knownPlaces.clearSearchCache();
-  return { ...result, applied: true };
+  return { ...result, applied: true, hidden: hideIds.length };
 }
 
 module.exports = { numberVillage, resolveVillage };
