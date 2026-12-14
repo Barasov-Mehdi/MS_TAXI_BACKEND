@@ -37,7 +37,8 @@ async function redisMajorVersion(client) {
 }
 
 async function attachRedisAdapter(io) {
-  const url = process.env.REDIS_URL || '';
+  // Ayrıca REDIS_SOCKET_URL verilibsə adapter həmin Redis-i işlədir (pub/sub yükü əsas Redis-dən ayrılır)
+  const url = require('../utils/redis').urlFor('socket');
   if (!/^rediss?:\/\//i.test(url)) return false;
   try {
     // eslint-disable-next-line global-require

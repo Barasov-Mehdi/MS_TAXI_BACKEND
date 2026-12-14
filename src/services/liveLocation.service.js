@@ -38,7 +38,8 @@ function switchedOff() {
 }
 
 function client() {
-  return redis.getClient();
+  // Ayrıca REDIS_LIVE_URL verilibsə konumlar həmin Redis-dədir (bax: utils/redis.js)
+  return redis.getClient('live');
 }
 
 async function checkVersion(c) {
@@ -64,7 +65,7 @@ async function checkVersion(c) {
  * növbəti konuma qədər (8–15 san) görmürdü (canlı test: ən yaxın sürücü təklif almadı).
  */
 async function init(timeoutMs = 5000) {
-  if (switchedOff() || !redis.enabled()) return false;
+  if (switchedOff() || !redis.enabled('live')) return false;
   const c = client();
   const until = Date.now() + timeoutMs;
   while (c && !c.isReady && Date.now() < until) {
@@ -78,7 +79,7 @@ async function init(timeoutMs = 5000) {
 
 /** Redis canlı konum üçün istifadəyə hazırdır. */
 function ready() {
-  if (switchedOff() || !redis.enabled()) return false;
+  if (switchedOff() || !redis.enabled('live')) return false;
   const c = client();
   if (!c || !c.isReady) return false;
   if (!versionChecked) {

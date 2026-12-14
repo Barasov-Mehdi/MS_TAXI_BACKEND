@@ -1,52 +1,94 @@
 /**
- * Ortaq Redis bağlantısı (istəyə bağlı). REDIS_URL redis:// və ya rediss:// ilə başlayırsa aktivdir.
- * İstifadə: Socket.IO adapter (çox instansiya), rate-limit sayğacları, lider kilidi, yaxın sürücü keşi.
- * Redis yoxdursa (və ya paket yoxdursa) hər şey tək instansiya rejimində işləyir.
+ * Redis bağlantıları (istəyə bağlı). REDIS_URL redis:// və ya rediss:// ilə başlayırsa aktivdir.
+ *
+ * Miqyas üçün Redis işə görə AYRI serverlərə bölünə bilər (hamısı istəyə bağlıdır, verilməyən REDIS_URL-ə düşür):
+ *   REDIS_URL         — əsas: rate-limit sayğacları, lider kilidi, instansiya siyahısı, kapasite, marşrut keşi
+ *   REDIS_SOCKET_URL  — Socket.IO adapter (pub/sub): bütün real-vaxt hadisələrinin serverlər arası ötürülməsi
+ *   REDIS_LIVE_URL    — canlı sürücü konumları (GEO), odometr, "yaxınlıqdakı sürücülər" ortaq keşi
+ * Yüz minlərlə eyni vaxtlı tətbiqdə ən böyük yük pub/sub (socket) və konum yazılarıdır: onları ayrı Redis-ə
+ * köçürmək əsas Redis-i (rate-limit, kilidlər) boğulmaqdan qoruyur. Ünvanlar eynidirsə bir klient paylaşılır
+ * (əlavə bağlantı açılmır).
+ *
+ * Redis yoxdursa hər şey tək instansiya rejimində işləyir.
  */
-let client = null;
-let tried = false;
+const PURPOSE_ENV = {
+  main: 'REDIS_URL',
+  socket: 'REDIS_SOCKET_URL',
+  live: 'REDIS_LIVE_URL',
+};
+const PURPOSES = Object.keys(PURPOSE_ENV);
 
-const url = () => process.env.REDIS_URL || '';
-const enabled = () => /^rediss?:\/\//i.test(url());
+const isRedisUrl = (u) => /^rediss?:\/\//i.test(u || '');
 
-function socketOptions() {
-  if (!url().startsWith('rediss://')) return {};
+/** Bu iş üçün Redis ünvanı (ayrıca verilməyibsə REDIS_URL). */
+function urlFor(purpose = 'main') {
+  const own = process.env[PURPOSE_ENV[purpose] || 'REDIS_URL'];
+  if (purpose !== 'main' && isRedisUrl(own)) return own;
+  return process.env.REDIS_URL || '';
+}
+
+const enabled = (purpose = 'main') => isRedisUrl(urlFor(purpose));
+
+function socketOptions(u) {
+  if (!String(u).startsWith('rediss://')) return {};
   // Heroku Redis öz-özünə imzalanmış sertifikat istifadə edir
   return { tls: true, rejectUnauthorized: process.env.REDIS_TLS_INSECURE !== 'true' };
 }
 
-/** Əsas klient (əmrlər üçün). Bağlantı arxa planda qurulur, əmrlər növbədə gözləyir. */
-function getClient() {
-  if (tried) return client;
-  tried = true;
-  if (!enabled()) return null;
+const clients = new Map(); // url -> client
+
+/** Əmrlər üçün klient (eyni ünvan → eyni klient). Bağlantı arxa planda qurulur, əmrlər növbədə gözləyir. */
+function getClient(purpose = 'main') {
+  if (!enabled(purpose)) return null;
+  const u = urlFor(purpose);
+  if (clients.has(u)) return clients.get(u);
+  let c = null;
   try {
     // eslint-disable-next-line global-require
     const { createClient } = require('redis');
-    client = createClient({ url: url(), socket: { ...socketOptions(), reconnectStrategy: (n) => Math.min(n * 200, 5000) } });
-    client.on('error', (e) => console.error('[redis]', e && e.message));
-    client.connect().catch((e) => console.error('[redis] qoşulmadı:', e && e.message));
+    c = createClient({ url: u, socket: { ...socketOptions(u), reconnectStrategy: (n) => Math.min(n * 200, 5000) } });
+    const tag = purpose === 'main' ? '[redis]' : `[redis:${purpose}]`;
+    c.on('error', (e) => console.error(tag, e && e.message));
+    c.connect().catch((e) => console.error(tag, 'qoşulmadı:', e && e.message));
   } catch (e) {
     console.error('[redis] paket yoxdur və ya xəta:', e && e.message);
-    client = null;
+    c = null;
   }
-  return client;
+  clients.set(u, c);
+  return c;
 }
 
 /** Yeni ayrıca klient (pub/sub üçün). */
-function createExtraClient() {
-  if (!enabled()) return null;
+function createExtraClient(purpose = 'main') {
+  if (!enabled(purpose)) return null;
+  const u = urlFor(purpose);
   // eslint-disable-next-line global-require
   const { createClient } = require('redis');
-  const c = createClient({ url: url(), socket: socketOptions() });
+  const c = createClient({ url: u, socket: socketOptions(u) });
   c.on('error', (e) => console.error('[redis]', e && e.message));
   return c;
 }
 
-const isReady = () => !!(client && client.isReady);
+const isReady = (purpose = 'main') => {
+  if (!enabled(purpose)) return false;
+  const c = clients.get(urlFor(purpose));
+  return !!(c && c.isReady);
+};
 
-async function close() {
-  if (client) await client.quit().catch(() => {});
+/** Fərqli Redis serverləri (kapasite ekranı üçün): [{ purposes: ['main','live'], url }] — parolsuz. */
+function distinctTargets() {
+  const byUrl = new Map();
+  PURPOSES.forEach((p) => {
+    if (!enabled(p)) return;
+    const u = urlFor(p);
+    if (!byUrl.has(u)) byUrl.set(u, []);
+    byUrl.get(u).push(p);
+  });
+  return [...byUrl.entries()].map(([u, purposes]) => ({ url: u, purposes }));
 }
 
-module.exports = { enabled, getClient, createExtraClient, isReady, close };
+async function close() {
+  await Promise.all([...clients.values()].map((c) => (c ? c.quit().catch(() => {}) : null)));
+}
+
+module.exports = { enabled, getClient, createExtraClient, isReady, close, urlFor, distinctTargets, PURPOSES };

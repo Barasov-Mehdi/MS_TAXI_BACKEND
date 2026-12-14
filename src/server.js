@@ -187,6 +187,7 @@ async function shutdown(signal) {
     await require('./services/capacity.service').stop();
     await require('./utils/instances').stop();
     require('./websocket/nearbyPush').stop();
+    await require('./services/location.service').stopPersistBatching();
     if (io) await new Promise((resolve) => io.close(resolve));
     if (server.listening) await new Promise((resolve) => server.close(resolve));
     await leaderLock.resignAll();

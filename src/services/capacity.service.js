@@ -95,6 +95,8 @@ function start(io) {
     loop.enable();
   } catch (_) { loop = null; }
   sample();
+  // Bütün Redis serverlərinə əmr bağlantısını əvvəlcədən aç (kapasite ekranı hər birini yoxlayır)
+  redis.distinctTargets().forEach((t) => redis.getClient(t.purposes[0]));
   timer = setInterval(() => { publish().catch(() => {}); }, SAMPLE_MS);
   if (timer.unref) timer.unref();
 }
@@ -140,26 +142,44 @@ async function mongoStats() {
   }
 }
 
+/** Hər fərqli Redis serveri üçün yaddaş və bağlantılar (Redis bölünübsə bir neçə qeyd). */
 async function redisStats() {
-  if (!redisReady()) return null;
-  try {
-    const c = redis.getClient();
-    const info = String(await c.sendCommand(['INFO']));
-    const pick = (k) => { const m = new RegExp(`^${k}:(.*)$`, 'm').exec(info); return m ? m[1].trim() : null; };
-    let maxClients = null;
+  if (!redisReady()) return [];
+  const out = [];
+  for (const t of redis.distinctTargets()) {
+    const c = redis.getClient(t.purposes[0]);
+    // Klient yeni açılıbsa (məs. socket Redis-ə əmr bağlantısı ilk dəfə) qısa müddət gözlə: yalançı "cavab vermir" olmasın
+    for (let i = 0; c && !c.isReady && i < 20; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!c || !c.isReady) {
+      out.push({ purposes: t.purposes, down: true });
+      continue;
+    }
     try {
-      const r = await c.sendCommand(['CONFIG', 'GET', 'maxclients']);
-      maxClients = r && r[1] ? Number(r[1]) : null;
-    } catch (_) { /* idarə olunan Redis CONFIG-ə icazə verməyə bilər */ }
-    return {
-      usedMemoryMb: pick('used_memory') ? Math.round(Number(pick('used_memory')) / 1048576 * 10) / 10 : null,
-      maxMemoryMb: Number(pick('maxmemory')) ? Math.round(Number(pick('maxmemory')) / 1048576) : null,
-      clients: pick('connected_clients') ? Number(pick('connected_clients')) : null,
-      maxClients,
-    };
-  } catch (_) {
-    return null;
+      // eslint-disable-next-line no-await-in-loop
+      const info = String(await c.sendCommand(['INFO']));
+      const pick = (k) => { const m = new RegExp(`^${k}:(.*)$`, 'm').exec(info); return m ? m[1].trim() : null; };
+      let maxClients = null;
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        const r = await c.sendCommand(['CONFIG', 'GET', 'maxclients']);
+        maxClients = r && r[1] ? Number(r[1]) : null;
+      } catch (_) { /* idarə olunan Redis CONFIG-ə icazə verməyə bilər */ }
+      out.push({
+        purposes: t.purposes,
+        usedMemoryMb: pick('used_memory') ? Math.round(Number(pick('used_memory')) / 1048576 * 10) / 10 : null,
+        maxMemoryMb: Number(pick('maxmemory')) ? Math.round(Number(pick('maxmemory')) / 1048576) : null,
+        clients: pick('connected_clients') ? Number(pick('connected_clients')) : null,
+        maxClients,
+        opsPerSec: pick('instantaneous_ops_per_sec') ? Number(pick('instantaneous_ops_per_sec')) : null,
+      });
+    } catch (_) {
+      out.push({ purposes: t.purposes, down: true });
+    }
   }
+  return out;
 }
 
 function levelOf(ratio) {
@@ -186,8 +206,11 @@ async function overview() {
 
   // Ən pis göstərici həlledicidir: soket yükü, CPU, event loop gecikməsi
   const ratios = [load, avgCpu / 100, maxLoop / 500];
-  if (redisInfo && redisInfo.maxClients) ratios.push(redisInfo.clients / redisInfo.maxClients);
-  if (redisInfo && redisInfo.maxMemoryMb) ratios.push(redisInfo.usedMemoryMb / redisInfo.maxMemoryMb);
+  redisInfo.forEach((r) => {
+    if (r.maxClients) ratios.push(r.clients / r.maxClients);
+    if (r.maxMemoryMb) ratios.push(r.usedMemoryMb / r.maxMemoryMb);
+    if (r.down) ratios.push(1);
+  });
   if (mongo.connections && mongo.connections.available != null) {
     const cur = mongo.connections.current;
     ratios.push(cur / Math.max(1, cur + mongo.connections.available));
@@ -201,17 +224,21 @@ async function overview() {
     advice.push(`Server prosesləri ${Math.round(Math.max(load, avgCpu / 100) * 100)}% yüklüdür. Yeni dyno əlavə edin (təxminən ${need} proses lazımdır; Performance-M = 2 proses).`);
   }
   if (maxLoop >= 200) advice.push(`Event loop gecikməsi ${maxLoop} ms-dir: istifadəçilər gecikmə hiss edir. Dyno sayını artırın.`);
-  if (redisInfo && redisInfo.maxClients && redisInfo.clients / redisInfo.maxClients >= WARN) {
-    advice.push(`Redis bağlantıları ${redisInfo.clients}/${redisInfo.maxClients}: Redis planını böyüdün.`);
-  }
-  if (redisInfo && redisInfo.maxMemoryMb && redisInfo.usedMemoryMb / redisInfo.maxMemoryMb >= WARN) {
-    advice.push(`Redis yaddaşı ${redisInfo.usedMemoryMb}/${redisInfo.maxMemoryMb} MB: Redis planını böyüdün.`);
+  redisInfo.forEach((r) => {
+    const name = `Redis (${r.purposes.join(', ')})`;
+    if (r.down) advice.push(`${name} cavab vermir.`);
+    if (r.maxClients && r.clients / r.maxClients >= WARN) advice.push(`${name} bağlantıları ${r.clients}/${r.maxClients}: planı böyüdün.`);
+    if (r.maxMemoryMb && r.usedMemoryMb / r.maxMemoryMb >= WARN) advice.push(`${name} yaddaşı ${r.usedMemoryMb}/${r.maxMemoryMb} MB: planı böyüdün.`);
+  });
+  // Redis bölünməyibsə və yük böyükdürsə: SCALING.md → addım 2
+  if (redisInfo.length === 1 && totals.total >= 15000) {
+    advice.push('15 000-dən çox tətbiq: Redis-i bölmək vaxtıdır (REDIS_SOCKET_URL və REDIS_LIVE_URL — bax SCALING.md).');
   }
   if (mongo.connections && mongo.connections.available != null
     && mongo.connections.current / (mongo.connections.current + mongo.connections.available) >= WARN) {
     advice.push('MongoDB bağlantıları limitə yaxındır: Atlas planını böyüdün və ya MONGO_POOL_SIZE-ı azaldın.');
   }
-  if (totals.total >= 30000) advice.push('30 000-dən çox eyni vaxtlı tətbiq: arxitektura dəyişikliklərini (Redis-in bölünməsi və s.) planlaşdırın.');
+  if (totals.total >= 30000) advice.push('30 000-dən çox eyni vaxtlı tətbiq: SCALING.md-dəki növbəti addımlara keçin (konumların toplu yazılması, Atlas, CDN).');
   if (!advice.length) advice.push('Hər şey normal həddədir. Böyütməyə ehtiyac yoxdur.');
 
   return {

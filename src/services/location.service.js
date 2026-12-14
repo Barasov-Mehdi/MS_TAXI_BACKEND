@@ -188,8 +188,70 @@ async function updateDriverLocationMongo(driver, fix) {
 /* Yeni rejim: canlı konum Redis-də, Mongo-ya 30 san-dən bir           */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Toplu yazma (miqyas üçün, istəyə bağlı): LOCATION_PERSIST_BATCH_MS > 0 olduqda sürücü konumları dərhal yox,
+ * bu intervalda bir Driver.bulkWrite ilə yazılır (eyni sürücünün sonrakı yazısı əvvəlkini əvəz edir).
+ * 100 000 onlayn sürücüdə 30 san-dən bir yazı ≈ saniyədə 3 300 ayrıca updateOne; toplu rejimdə ≈ saniyədə bir neçə
+ * bulkWrite. Konum həmişə Redis-də canlıdır; Mongo yalnız admin / offline sweep / ehtiyat üçündür.
+ * Default 0 (söndürülü): əvvəlki davranış.
+ */
+const PERSIST_BATCH_MS = Number(process.env.LOCATION_PERSIST_BATCH_MS || 0);
+const PERSIST_BATCH_MAX = 1000;
+const persistQueue = new Map(); // driverId -> { set, nowMs }
+let persistTimer = null;
+let persistFlushing = false;
+
+async function flushPersistQueue() {
+  if (persistFlushing || !persistQueue.size) return;
+  persistFlushing = true;
+  try {
+    while (persistQueue.size) {
+      const batch = [];
+      for (const [id, v] of persistQueue) {
+        batch.push([id, v]);
+        persistQueue.delete(id);
+        if (batch.length >= PERSIST_BATCH_MAX) break;
+      }
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await Driver.bulkWrite(
+          batch.map(([id, v]) => ({ updateOne: { filter: { _id: id }, update: { $set: v.set } } })),
+          { ordered: false }
+        );
+        // eslint-disable-next-line no-await-in-loop
+        await Promise.all(batch.map(([id, v]) => live.markPersisted(id, v.nowMs).catch(() => {})));
+      } catch (e) {
+        // Yazılmayanlar növbəti konum yeniləməsində yenidən növbəyə düşəcək (persistedAt yenilənmədi)
+        console.error('[location] toplu yazı alınmadı:', e && e.message);
+      }
+    }
+  } finally {
+    persistFlushing = false;
+  }
+}
+
+function startPersistBatching() {
+  if (persistTimer || !(PERSIST_BATCH_MS > 0)) return;
+  persistTimer = setInterval(() => { flushPersistQueue().catch(() => {}); }, PERSIST_BATCH_MS);
+  if (persistTimer.unref) persistTimer.unref();
+}
+
+/** Bağlanarkən növbədə qalanları yazır (graceful shutdown). */
+async function stopPersistBatching() {
+  if (persistTimer) clearInterval(persistTimer);
+  persistTimer = null;
+  await flushPersistQueue().catch(() => {});
+}
+
 /** Mongo-ya konumu yazır (PERSIST_MS-dən bir). Toqquşmada atılır, növbəti dəfə yenidən cəhd olunur. */
 async function persistToMongo(driverId, set, nowMs) {
+  if (PERSIST_BATCH_MS > 0) {
+    const key = String(driverId);
+    const prev = persistQueue.get(key);
+    persistQueue.set(key, { set: prev ? { ...prev.set, ...set } : set, nowMs });
+    startPersistBatching();
+    return;
+  }
   const ok = await boundedWrite(Driver.updateOne({ _id: driverId }, { $set: set }));
   if (ok) await live.markPersisted(driverId, nowMs);
 }
@@ -454,4 +516,4 @@ async function findNearbyDriversUncached({ latitude, longitude, radiusM, include
   }));
 }
 
-module.exports = { updateDriverLocation, updateCustomerLocation, findNearbyDrivers, nearbyCell };
+module.exports = { updateDriverLocation, updateCustomerLocation, findNearbyDrivers, nearbyCell, stopPersistBatching, _flushPersistQueue: flushPersistQueue };
