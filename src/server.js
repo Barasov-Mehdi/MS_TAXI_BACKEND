@@ -137,6 +137,8 @@ async function start() {
   const isLeader = leaderLock.campaign('background-jobs');
   // Instansiyalar bir-birini Redis-də görür (dispatch hissələri, admin xəritəsi limiti)
   require('./utils/instances').start();
+  // Kapasite monitorinqi: hər proses öz soket / CPU / event loop göstəricilərini Redis-ə yazır (admin → Kapasite)
+  require('./services/capacity.service').start(io);
   // Sürücü / sifariş keşi: Mongo dəyişiklik axını ilə bütün instansiyalarda dərhal yenilənir
   require('./services/hotCache.service').start();
   startDispatchLoop({ isLeader });
@@ -182,6 +184,7 @@ async function shutdown(signal) {
     require('./services/liveLocation.service').stopCleanup();
     require('./services/map.service').stopHealthMonitor();
     require('./services/hotCache.service').stop();
+    await require('./services/capacity.service').stop();
     await require('./utils/instances').stop();
     require('./websocket/nearbyPush').stop();
     if (io) await new Promise((resolve) => io.close(resolve));

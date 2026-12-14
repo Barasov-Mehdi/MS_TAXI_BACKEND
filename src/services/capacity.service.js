@@ -1,0 +1,235 @@
+/**
+ * Kapasite monitorinqi (admin panel → "Kapasite").
+ *
+ * Hər server prosesi (dyno × cluster prosesi) 5 san-dən bir öz göstəricilərini Redis-ə yazır:
+ *   açıq soket sayı (sürücü / sərnişin / admin), CPU %, event loop gecikməsi (p95), yaddaş (RSS).
+ * Admin sorğusu bütün canlı proseslərin qeydlərini oxuyur, cəmləyir və "nə vaxt böyütmək lazımdır" tövsiyəsi verir.
+ * Redis yoxdursa yalnız bu prosesin göstəriciləri qaytarılır.
+ *
+ * Tutum hədləri yük testinə əsaslanır (14.12.2026, yeni tətbiq versiyaları):
+ *   bir proses 2 000 sürücü + 2 000 sərnişini ~70% CPU ilə daşıdı → temkinli hesab: proses başına 3 000 tətbiq.
+ *   CAPACITY_PER_PROCESS ilə dəyişdirilə bilər.
+ */
+const os = require('os');
+const { monitorEventLoopDelay } = require('perf_hooks');
+const mongoose = require('mongoose');
+const redis = require('../utils/redis');
+const instances = require('../utils/instances');
+
+const KEY = `${process.env.LIVE_LOCATION_PREFIX || 'll'}:capacity`;
+const SAMPLE_MS = 5000;
+const STALE_MS = 20_000;
+const PER_PROCESS = Number(process.env.CAPACITY_PER_PROCESS || 3000);
+const WARN = 0.6;
+const CRITICAL = 0.8;
+
+let ioRef = null;
+let timer = null;
+let last = null; // bu prosesin son ölçüsü
+let prevCpu = null;
+let prevAt = 0;
+let loop = null;
+
+function redisReady() {
+  if (!redis.enabled()) return false;
+  const c = redis.getClient();
+  return !!(c && c.isReady);
+}
+
+function countSockets() {
+  const out = { DRIVER: 0, CUSTOMER: 0, ADMIN: 0, total: 0 };
+  if (!ioRef) return out;
+  for (const s of ioRef.of('/').sockets.values()) {
+    const role = s.user && s.user.role;
+    if (out[role] !== undefined) out[role] += 1;
+    out.total += 1;
+  }
+  return out;
+}
+
+function sample() {
+  const now = Date.now();
+  const cpu = process.cpuUsage();
+  let cpuPct = 0;
+  if (prevCpu && now > prevAt) {
+    const used = (cpu.user - prevCpu.user) + (cpu.system - prevCpu.system); // mikrosaniyə
+    cpuPct = Math.round((used / ((now - prevAt) * 1000)) * 1000) / 10;
+  }
+  prevCpu = cpu;
+  prevAt = now;
+  let loopP95 = 0;
+  if (loop) {
+    loopP95 = Math.round(loop.percentile(95) / 1e5) / 10; // ns → ms (1 onluq)
+    loop.reset();
+  }
+  const sockets = countSockets();
+  last = {
+    id: instances.ID,
+    dyno: process.env.DYNO || os.hostname(),
+    pid: process.pid,
+    at: now,
+    uptimeSec: Math.round(process.uptime()),
+    cpuPct,
+    loopP95Ms: loopP95,
+    rssMb: Math.round(process.memoryUsage().rss / 1048576),
+    sockets,
+  };
+  return last;
+}
+
+async function publish() {
+  const s = sample();
+  if (!redisReady()) return;
+  try {
+    const c = redis.getClient();
+    await c.sendCommand(['HSET', KEY, s.id, JSON.stringify(s)]);
+    await c.sendCommand(['PEXPIRE', KEY, String(STALE_MS * 6)]);
+  } catch (_) { /* Redis müvəqqəti əlçatmaz: növbəti ölçüdə */ }
+}
+
+function start(io) {
+  ioRef = io;
+  if (timer) return;
+  try {
+    loop = monitorEventLoopDelay({ resolution: 20 });
+    loop.enable();
+  } catch (_) { loop = null; }
+  sample();
+  timer = setInterval(() => { publish().catch(() => {}); }, SAMPLE_MS);
+  if (timer.unref) timer.unref();
+}
+
+async function stop() {
+  if (timer) clearInterval(timer);
+  timer = null;
+  if (loop) loop.disable();
+  if (redisReady() && last) {
+    try { await redis.getClient().sendCommand(['HDEL', KEY, last.id]); } catch (_) { /* */ }
+  }
+}
+
+async function readProcesses() {
+  const now = Date.now();
+  if (!redisReady()) return last ? [last] : [sample()];
+  try {
+    const raw = await redis.getClient().sendCommand(['HGETALL', KEY]);
+    const list = [];
+    const dead = [];
+    for (let i = 0; i < raw.length; i += 2) {
+      try {
+        const p = JSON.parse(String(raw[i + 1]));
+        if (now - p.at <= STALE_MS) list.push(p);
+        else dead.push(String(raw[i]));
+      } catch (_) { dead.push(String(raw[i])); }
+    }
+    if (dead.length) redis.getClient().sendCommand(['HDEL', KEY, ...dead]).catch(() => {});
+    if (!list.length && last) list.push(last);
+    return list.sort((a, b) => String(a.dyno).localeCompare(String(b.dyno)) || a.pid - b.pid);
+  } catch (_) {
+    return last ? [last] : [];
+  }
+}
+
+async function mongoStats() {
+  try {
+    const st = await mongoose.connection.db.admin().command({ serverStatus: 1, repl: 0, metrics: 0, locks: 0 });
+    return { connections: st.connections ? { current: st.connections.current, available: st.connections.available } : null };
+  } catch (e) {
+    // Atlas istifadəçisinin serverStatus icazəsi olmaya bilər: göstərilmir (Atlas Metrics-ə baxın)
+    return { connections: null, note: 'Atlas → Metrics bölməsinə baxın (serverStatus icazəsi yoxdur)' };
+  }
+}
+
+async function redisStats() {
+  if (!redisReady()) return null;
+  try {
+    const c = redis.getClient();
+    const info = String(await c.sendCommand(['INFO']));
+    const pick = (k) => { const m = new RegExp(`^${k}:(.*)$`, 'm').exec(info); return m ? m[1].trim() : null; };
+    let maxClients = null;
+    try {
+      const r = await c.sendCommand(['CONFIG', 'GET', 'maxclients']);
+      maxClients = r && r[1] ? Number(r[1]) : null;
+    } catch (_) { /* idarə olunan Redis CONFIG-ə icazə verməyə bilər */ }
+    return {
+      usedMemoryMb: pick('used_memory') ? Math.round(Number(pick('used_memory')) / 1048576 * 10) / 10 : null,
+      maxMemoryMb: Number(pick('maxmemory')) ? Math.round(Number(pick('maxmemory')) / 1048576) : null,
+      clients: pick('connected_clients') ? Number(pick('connected_clients')) : null,
+      maxClients,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function levelOf(ratio) {
+  if (ratio >= CRITICAL) return 'critical';
+  if (ratio >= WARN) return 'warn';
+  return 'ok';
+}
+
+/** Admin üçün xülasə + tövsiyə. */
+async function overview() {
+  const procs = await readProcesses();
+  const totals = procs.reduce((t, p) => ({
+    DRIVER: t.DRIVER + (p.sockets.DRIVER || 0),
+    CUSTOMER: t.CUSTOMER + (p.sockets.CUSTOMER || 0),
+    ADMIN: t.ADMIN + (p.sockets.ADMIN || 0),
+    total: t.total + (p.sockets.total || 0),
+  }), { DRIVER: 0, CUSTOMER: 0, ADMIN: 0, total: 0 });
+  const dynos = new Set(procs.map((p) => p.dyno)).size;
+  const capacity = Math.max(1, procs.length) * PER_PROCESS;
+  const load = totals.total / capacity;
+  const avgCpu = procs.length ? procs.reduce((a, p) => a + (p.cpuPct || 0), 0) / procs.length : 0;
+  const maxLoop = procs.reduce((a, p) => Math.max(a, p.loopP95Ms || 0), 0);
+  const [mongo, redisInfo] = await Promise.all([mongoStats(), redisStats()]);
+
+  // Ən pis göstərici həlledicidir: soket yükü, CPU, event loop gecikməsi
+  const ratios = [load, avgCpu / 100, maxLoop / 500];
+  if (redisInfo && redisInfo.maxClients) ratios.push(redisInfo.clients / redisInfo.maxClients);
+  if (redisInfo && redisInfo.maxMemoryMb) ratios.push(redisInfo.usedMemoryMb / redisInfo.maxMemoryMb);
+  if (mongo.connections && mongo.connections.available != null) {
+    const cur = mongo.connections.current;
+    ratios.push(cur / Math.max(1, cur + mongo.connections.available));
+  }
+  const worst = Math.max(...ratios);
+  const level = levelOf(worst);
+
+  const advice = [];
+  if (load >= WARN || avgCpu >= WARN * 100) {
+    const need = Math.ceil(totals.total / (PER_PROCESS * 0.6));
+    advice.push(`Server prosesləri ${Math.round(Math.max(load, avgCpu / 100) * 100)}% yüklüdür. Yeni dyno əlavə edin (təxminən ${need} proses lazımdır; Performance-M = 2 proses).`);
+  }
+  if (maxLoop >= 200) advice.push(`Event loop gecikməsi ${maxLoop} ms-dir: istifadəçilər gecikmə hiss edir. Dyno sayını artırın.`);
+  if (redisInfo && redisInfo.maxClients && redisInfo.clients / redisInfo.maxClients >= WARN) {
+    advice.push(`Redis bağlantıları ${redisInfo.clients}/${redisInfo.maxClients}: Redis planını böyüdün.`);
+  }
+  if (redisInfo && redisInfo.maxMemoryMb && redisInfo.usedMemoryMb / redisInfo.maxMemoryMb >= WARN) {
+    advice.push(`Redis yaddaşı ${redisInfo.usedMemoryMb}/${redisInfo.maxMemoryMb} MB: Redis planını böyüdün.`);
+  }
+  if (mongo.connections && mongo.connections.available != null
+    && mongo.connections.current / (mongo.connections.current + mongo.connections.available) >= WARN) {
+    advice.push('MongoDB bağlantıları limitə yaxındır: Atlas planını böyüdün və ya MONGO_POOL_SIZE-ı azaldın.');
+  }
+  if (totals.total >= 30000) advice.push('30 000-dən çox eyni vaxtlı tətbiq: arxitektura dəyişikliklərini (Redis-in bölünməsi və s.) planlaşdırın.');
+  if (!advice.length) advice.push('Hər şey normal həddədir. Böyütməyə ehtiyac yoxdur.');
+
+  return {
+    at: new Date(),
+    level,
+    loadPct: Math.round(load * 100),
+    perProcess: PER_PROCESS,
+    capacity,
+    dynos,
+    processes: procs.length,
+    totals,
+    avgCpuPct: Math.round(avgCpu),
+    maxLoopP95Ms: maxLoop,
+    mongo,
+    redis: redisInfo,
+    advice,
+    list: procs,
+  };
+}
+
+module.exports = { start, stop, overview, sample, levelOf, _setIo: (io) => { ioRef = io; } };

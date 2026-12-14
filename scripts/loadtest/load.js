@@ -41,13 +41,24 @@ const PICKUP_S = Number(process.env.PICKUP_S || 3);
 const RAMP_S = Number(process.env.RAMP_S || 20);
 const LABEL = process.env.LABEL || 'run';
 const SYNC_MODE = process.env.SYNC_MODE || 'new';
+// CLIENT=v1: köhnə tətbiq davranışı (sürücü: təklif 15 s, profil 60 s, soket qopanda 5 s-dən bir; müştəri: 8 s-dən bir
+// "yaxınlıqdakı sürücülər"). CLIENT=v2: yeni tətbiqlər (sürücü: 60 s / 120 s, qopanda 5→30 s backoff + jitter;
+// müştəri: push rejimi, 60 s ehtiyat sorğusu; yenidən qoşulma 15 s-ə qədər jitter ilə).
+const CLIENT = process.env.CLIENT || 'v1';
+const V2 = CLIENT === 'v2';
 const REJECT_PCT = Number(process.env.REJECT_PCT ?? 15);
 const IGNORE_PCT = Number(process.env.IGNORE_PCT ?? 10);
 const CANCEL_PCT = Number(process.env.CANCEL_PCT ?? 5);
 const TIMELINE_S = Number(process.env.TIMELINE_S || 10);
 const RESULTS_DIR = path.join(__dirname, 'results');
 
-const acc = JSON.parse(fs.readFileSync(path.join(__dirname, 'accounts.json'), 'utf8'));
+const accAll = JSON.parse(fs.readFileSync(path.join(__dirname, 'accounts.json'), 'utf8'));
+// Paylanmış (distributed) test: GEN_COUNT maşın / proses, hər biri GEN_INDEX (0..GEN_COUNT-1) ilə öz hesab dilimini
+// işlədir — eyni hesab iki generatorda istifadə olunmur. DRIVERS / OPEN_CUSTOMERS / ORDER_RATE hər generator üçündür.
+const GEN_COUNT = Math.max(1, Number(process.env.GEN_COUNT || 1));
+const GEN_INDEX = Math.min(GEN_COUNT - 1, Math.max(0, Number(process.env.GEN_INDEX || 0)));
+const slice = (arr) => (GEN_COUNT > 1 ? arr.filter((_, i) => i % GEN_COUNT === GEN_INDEX) : arr);
+const acc = { ...accAll, drivers: slice(accAll.drivers), customers: slice(accAll.customers) };
 if (acc.drivers.length < DRIVERS) { console.error(`[loadtest] accounts.json-da ${acc.drivers.length} sürücü var, ${DRIVERS} lazımdır (npm run loadtest:seed -- <sürücü> <müştəri>)`); process.exit(1); }
 const orderCustomersNeeded = Math.ceil(ORDER_RATE * (TRIP_S + PICKUP_S + 260)) + 50;
 if (acc.customers.length < OPEN_CUSTOMERS + orderCustomersNeeded) {
@@ -100,7 +111,9 @@ async function api(name, method, url, token, body, base = API) {
 }
 
 function connect(token, base = API) {
-  return io(base, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 2000, reconnectionDelayMax: 10000, timeout: 20000 });
+  return V2
+    ? io(base, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 1000, reconnectionDelayMax: 15000, randomizationFactor: 0.5, timeout: 20000 })
+    : io(base, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 2000, reconnectionDelayMax: 10000, timeout: 20000 });
 }
 
 let stopping = false;
@@ -132,12 +145,23 @@ class SimDriver {
   async syncLoop() {
     let lastMe = 0;
     let lastOffer = 0;
+    const ME_MS = V2 ? 120000 : 60000;
+    const OFFER_MS = V2 ? 60000 : 15000;
+    let offDelay = 5000;
+    let nextOff = 0;
     await sleep(Math.random() * 5000);
     while (!stopping) {
       const now = Date.now();
       const liveSock = this.s.connected && SYNC_MODE !== 'old';
-      if (!liveSock || now - lastMe >= 60000) { lastMe = now; await api('GET /drivers/me', 'GET', '/drivers/me', this.token, null, this.base); }
-      if (!liveSock || now - lastOffer >= 15000) { lastOffer = now; await api('GET /drivers/offers/current', 'GET', '/drivers/offers/current', this.token, null, this.base); }
+      let skip = false;
+      if (V2) {
+        if (liveSock) { offDelay = 5000; nextOff = 0; } else if (now < nextOff) skip = true;
+        else { nextOff = now + offDelay * (0.75 + Math.random() * 0.5); offDelay = Math.min(30000, offDelay * 2); }
+      }
+      if (!skip) {
+        if (!liveSock || now - lastMe >= ME_MS) { lastMe = now; await api('GET /drivers/me', 'GET', '/drivers/me', this.token, null, this.base); }
+        if (!liveSock || now - lastOffer >= OFFER_MS) { lastOffer = now; await api('GET /drivers/offers/current', 'GET', '/drivers/offers/current', this.token, null, this.base); }
+      }
       await sleep(5000);
     }
   }
@@ -197,9 +221,10 @@ function openCustomer(c, i) {
   const center = { latitude: CENTER.lat + rnd(0.05), longitude: CENTER.lng + rnd(0.07) };
   let t0 = 0;
   s.on('nearby_drivers', () => { if (t0) rec('ws nearby_drivers cavabı', performance.now() - t0); t0 = 0; });
-  const ask = () => { if (s.connected) { t0 = performance.now(); s.emit('subscribe_nearby', { ...center, radiusM: 3000, includeBusy: true }); } };
+  const ask = () => { if (s.connected) { t0 = performance.now(); s.emit('subscribe_nearby', { ...center, radiusM: 3000, includeBusy: true, ...(V2 ? { push: true } : {}) }); } };
   s.on('connect', ask);
-  const iv = setInterval(ask, 8000 * (0.9 + Math.random() * 0.2));
+  if (V2) s.on('nearby_drivers', (p) => { if (p && p.push) counters.nearbyPushes = (counters.nearbyPushes || 0) + 1; });
+  const iv = setInterval(ask, (V2 ? 60000 : 8000) * (0.9 + Math.random() * 0.2));
   // Açıq tətbiq vaxtaşırı öz konumunu göndərir (~30 s)
   const iv2 = setInterval(() => { if (s.connected) s.emit('customer_location_update', { latitude: center.latitude + rnd(0.0003), longitude: center.longitude + rnd(0.0003) }); }, 30000 * (0.8 + Math.random() * 0.4));
   openSockets.push({ s, iv, iv2 });
@@ -328,7 +353,7 @@ function pct(a, p) { if (!a.length) return null; const s = [...a].sort((x, y) =>
   const expectedToComplete = counters.ordersCreated - counters.cancelledByCustomer;
   const result = {
     label: LABEL,
-    config: { SERVERS: APIS.length, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S, PICKUP_S, REJECT_PCT, IGNORE_PCT, CANCEL_PCT },
+    config: { CLIENT, SERVERS: APIS.length, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S, PICKUP_S, REJECT_PCT, IGNORE_PCT, CANCEL_PCT },
     counters,
     completionRatePct: expectedToComplete > 0 ? +((100 * counters.completed) / expectedToComplete).toFixed(1) : null,
     errorRatePct: +((100 * Object.values(errs).reduce((x, y) => x + y, 0)) / Math.max(1, Object.values(lat).reduce((x, m) => x + m.n, 0))).toFixed(2),

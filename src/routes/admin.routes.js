@@ -1418,6 +1418,14 @@ router.put(
   }
 );
 
+// =============================================================== Kapasite (yalnız baş admin)
+// GET /admin/capacity → bütün server proseslərinin soket / CPU / event loop göstəriciləri + böyütmə tövsiyəsi
+router.get('/capacity', requireSuperAdmin, async (req, res, next) => {
+  try {
+    ok(res, await require('../services/capacity.service').overview());
+  } catch (e) { next(e); }
+});
+
 // Əlavə bölmələr: sənədlər, namizəd sürücülər, sərnişinlər, canlı xəritə, hesabatlar, jurnal
 router.use(require('./admin.extra.routes'));
 

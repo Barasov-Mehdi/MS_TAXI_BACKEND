@@ -19,9 +19,12 @@ const config = {
     // və mövqe göndərmək üçün. Yalnız bir neçə endpoint-ə icazə verir (middleware/auth.js → DEVICE_ROUTES).
     deviceTtl: process.env.JWT_DEVICE_TTL || '30d',
   },
-  corsOrigin: process.env.CORS_ORIGIN
-    ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
-    : '*',
+  // AUDIT FIX: "CORS_ORIGIN=*" əvvəl ['*'] massivinə çevrilirdi — cors paketi bunu "*" adlı bir domen sayır və
+  // BÜTÜN brauzer sorğularını bloklayırdı (və production-dakı "hamıya açıqdır" xəbərdarlığı heç işləmirdi).
+  corsOrigin: (() => {
+    const list = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean);
+    return !list.length || list.includes('*') ? '*' : list;
+  })(),
   shutdownTimeoutMs: Number(process.env.SHUTDOWN_TIMEOUT_MS || 15000),
   otp: {
     // OTP kodunun hash-lənməsi üçün gizli açar (yoxdursa JWT açarından istifadə olunur)
