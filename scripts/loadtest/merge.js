@@ -66,8 +66,14 @@ const serverHealthy = cap && cap.maxLoopP95Ms != null && cap.maxLoopP95Ms < 200 
   && cap.peakConnections >= (drivers + customers) * 0.9;
 let verdict = reasons.length ? 'FAIL' : 'PASS';
 if (verdict === 'FAIL' && serverHealthy) {
-  verdict = 'INVALID';
-  reasons.push('server sağlam idi (CPU və gecikmə normal) — yük yaradan kompüter yetişmədi; generator sayını azaldın və ya başqa kompüterdən yük verin');
+  if (healthP95 > 0 && healthP95 < 1000) {
+    // Klient /health-i tez alır (generator yetişir), server CPU-su boşdur, amma API yavaşdır:
+    // darboğaz serverin gözlədiyi xarici asılılıqdadır (adətən MongoDB: tier limiti, region gecikməsi, kilid).
+    reasons.push(`server CPU boşdur və /health tezdir (p95 ${healthP95} ms), amma bazaya toxunan sorğular yavaşdır — darboğaz MongoDB-dədir (tier limiti / region gecikməsi)`);
+  } else {
+    verdict = 'INVALID';
+    reasons.push('server sağlam idi (CPU və gecikmə normal) — yük yaradan kompüter yetişmədi; generator sayını azaldın və ya başqa kompüterdən yük verin');
+  }
 }
 
 const out = {
