@@ -332,6 +332,9 @@ function nearbyCacheKey(lat, lng, radius, withBusy) {
   return `${cell(lat)}:${cell(lng)}:${radius}:${withBusy ? 1 : 0}`;
 }
 
+/** Push rejimi üçün xana (bax: utils/nearbyCell.js — açar nearbyCacheKey ilə eynidir). */
+const nearbyCell = (args) => require('../utils/nearbyCell').nearbyCell(args, nearbyCacheKey);
+
 async function sharedNearby(key, args) {
   const cached = await live.sharedGet(`nb:${key}`);
   if (cached) return cached;
@@ -451,4 +454,4 @@ async function findNearbyDriversUncached({ latitude, longitude, radiusM, include
   }));
 }
 
-module.exports = { updateDriverLocation, updateCustomerLocation, findNearbyDrivers };
+module.exports = { updateDriverLocation, updateCustomerLocation, findNearbyDrivers, nearbyCell };

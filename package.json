@@ -4,7 +4,7 @@
   "description": "Production taxi backend: Node.js + Express + MongoDB + Socket.IO",
   "main": "src/server.js",
   "scripts": {
-    "start": "node src/server.js",
+    "start": "node src/cluster.js",
     "dev": "nodemon src/server.js",
     "seed": "node src/jobs/seed.js",
     "test": "jest --runInBand",

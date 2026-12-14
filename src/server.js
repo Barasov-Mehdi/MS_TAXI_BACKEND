@@ -32,7 +32,9 @@ app.use(express.json({ limit: '1mb' }));
 app.use(require('./utils/requestContext').middleware);
 // Production-da ən sıx, uğurlu sorğular loglanmır (mövqe, sağlamlıq yoxlaması): minlərlə sürücüdə log həcmi
 // (Heroku log limiti, xərc) və CPU yükü kəskin azalır. Xətalı (4xx/5xx) cavablar həmişə loglanır.
-const NOISY_PATHS = new Set(['/drivers/location', '/customers/location', '/health']);
+// Sürücü tətbiqinin ehtiyat sinxronizasiyası (/drivers/me, /drivers/offers/current) da minlərlə sürücüdə ən sıx
+// sorğulardandır: uğurlu cavabları loglanmır.
+const NOISY_PATHS = new Set(['/drivers/location', '/customers/location', '/health', '/drivers/me', '/drivers/offers/current']);
 app.use(morgan(config.env === 'production' ? 'combined' : 'dev', {
   skip: (req, res) => config.env === 'production' && res.statusCode < 400 && NOISY_PATHS.has((req.originalUrl || '').split('?')[0]),
 }));
@@ -181,6 +183,7 @@ async function shutdown(signal) {
     require('./services/map.service').stopHealthMonitor();
     require('./services/hotCache.service').stop();
     await require('./utils/instances').stop();
+    require('./websocket/nearbyPush').stop();
     if (io) await new Promise((resolve) => io.close(resolve));
     if (server.listening) await new Promise((resolve) => server.close(resolve));
     await leaderLock.resignAll();
@@ -194,7 +197,8 @@ async function shutdown(signal) {
   }
 }
 
-if (require.main === module) {
+/** Prosesi işə salır (birbaşa `node src/server.js` və ya cluster.js-in hər prosesi). */
+function main() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
   // Tutulmamış xəta prosesi səssiz çökdürməsin: səbəb loglanır; uncaughtException-da vəziyyət etibarsızdır, yenidən başlayır.
@@ -213,4 +217,6 @@ if (require.main === module) {
   });
 }
 
-module.exports = { app, server, start, shutdown };
+if (require.main === module) main();
+
+module.exports = { app, server, start, shutdown, main };

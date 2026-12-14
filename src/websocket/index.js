@@ -9,6 +9,7 @@ const dispatchService = require('../services/dispatch.service');
 const { sessionMismatch, sessionMismatchError } = require('../utils/session');
 const mongoose = require('mongoose');
 const { loadOrderInScope } = require('../middleware/adminScope');
+const nearbyPush = require('./nearbyPush');
 
 const LOCATION_MIN_INTERVAL_MS = 400; // eyni soketdən çox sıx konum yeniləməsi atılır
 // Açıq soketin hesab vəziyyəti bu intervalla yoxlanılır (+ təsadüfi 0–30 san, hamısı eyni anda sorğu atmasın)
@@ -219,6 +220,11 @@ function attachWebsocket(httpServer) {
         const now = Date.now();
         if (socket.data.nearbyAt && now - socket.data.nearbyAt < 400) return;
         socket.data.nearbyAt = now;
+        // Yeni tətbiq: xana otağına abunə, sonrakı yeniləmələri server özü göndərir (bax: nearbyPush.js)
+        if (payload && payload.push === true) {
+          await nearbyPush.subscribe(socket, payload);
+          return;
+        }
         const drivers = await locationService.findNearbyDrivers(payload || {});
         socket.emit('nearby_drivers', { drivers });
       } catch (e) {
@@ -226,7 +232,7 @@ function attachWebsocket(httpServer) {
       }
     });
 
-    socket.on('unsubscribe_nearby', () => {});
+    socket.on('unsubscribe_nearby', () => nearbyPush.unsubscribe(socket));
 
     socket.on('message_send', safe(async (payload, cb) => {
       // AUDIT: limitsiz idi (hər mesaj = DB yazısı + qarşı tərəfə bildiriş). İnsan 250 ms-dən tez yazmır.
@@ -277,6 +283,7 @@ function attachWebsocket(httpServer) {
   });
 
   attachRedisAdapter(io).catch(() => {});
+  nearbyPush.start(io);
   return io;
 }
 

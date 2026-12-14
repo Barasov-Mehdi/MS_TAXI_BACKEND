@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const { Driver, WalletTransaction } = require('../models');
 const { getSettings } = require('./settings.service');
 const { AppError } = require('../utils/errors');
@@ -8,9 +9,36 @@ const { percentOf } = require('../utils/money');
  * iki əməliyyat bir-birinin üzərinə yazmır. Mənfi bakiyə qadağandırsa, şərt eyni sorğunun içindədir.
  * idempotencyKey təkrar çağırışda eyni əməliyyatı qaytarır (və bakiyəni ikinci dəfə dəyişmir).
  */
-async function applyTransaction({
+/**
+ * AUDIT FIX (atomiklik): session verilməyəndə (admin balans artırma / düzəliş) bakiyə $inc ilə dəyişir, sonra AYRICA
+ * yazı ilə əməliyyat qeydi yaranırdı. İkisinin arasında proses çöksəydi bakiyə dəyişir, qeyd qalmırdı (jurnal
+ * bakiyə ilə uyğunlaşmırdı). İndi belə çağırışlar MongoDB transaction-ında icra olunur: ya ikisi də yazılır, ya heç biri.
+ * Baza qoşulu deyilsə (testlərdəki saxta modellər) köhnə yol işləyir.
+ */
+async function applyTransaction(args) {
+  if (args.session || mongoose.connection.readyState !== 1) return applyTransactionInner(args);
+  const session = await mongoose.startSession();
+  try {
+    let tx;
+    await session.withTransaction(async () => {
+      tx = await applyTransactionInner({ ...args, session, inTxn: true });
+    });
+    return tx;
+  } catch (e) {
+    // Eyni açarla paralel sorğu bizdən əvvəl yazıb: transaction geri qaytarıldı, mövcud qeyd qaytarılır
+    if (e && e.code === 11000) {
+      const existing = await WalletTransaction.findOne({ idempotencyKey: args.idempotencyKey });
+      if (existing) return existing;
+    }
+    throw e;
+  } finally {
+    session.endSession();
+  }
+}
+
+async function applyTransactionInner({
   driverId, type, amountMinor, referenceType, referenceId,
-  idempotencyKey, note, createdBy, session,
+  idempotencyKey, note, createdBy, session, inTxn = false,
   // true: bakiye mənfiyə düşə bilər (məs. artıq bitmiş səfərin komissiyası). Səfər başa çatıb,
   // bakiye çatmır deyə onu bloklamaq olmaz - əks halda sürücü səfəri bitirə bilməz.
   allowNegative = false,
@@ -47,6 +75,8 @@ async function applyTransaction({
     );
     return tx;
   } catch (e) {
+    // Transaction daxilindəyik: geri qaytarma transaction-ın özüdür
+    if (inTxn) throw e;
     // Paralel təkrar sorğu eyni açarı artıq yazıb: bizim $inc-i geri qaytarırıq.
     await Driver.updateOne({ _id: driverId }, { $inc: { walletBalanceMinor: -amountMinor } }, { session: sess });
     if (e.code === 11000) return WalletTransaction.findOne({ idempotencyKey }).session(sess);
