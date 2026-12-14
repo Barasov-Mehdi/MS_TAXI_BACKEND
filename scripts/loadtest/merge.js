@@ -1,0 +1,96 @@
+// Bir neçə generatorun (load.js, GEN_COUNT>1) nəticəsini və server ölçüsünü (capmon.js) birləşdirib qərar verir.
+// İstifadə: node scripts/loadtest/merge.js <etiket> <cap.json> <gen0.json> [gen1.json ...]
+// Çıxış: ekrana cədvəl + results/<etiket>-summary.json. Qərar: PASS / FAIL (səbəbləri ilə).
+const fs = require('fs');
+const path = require('path');
+
+const [label, capFile, ...genFiles] = process.argv.slice(2);
+if (!label || !genFiles.length) {
+  console.error('İstifadə: node scripts/loadtest/merge.js <etiket> <cap.json> <gen0.json> [gen1.json ...]');
+  process.exit(1);
+}
+const readJson = (f) => {
+  try {
+    // PowerShell Out-File UTF-8 BOM yaza bilər
+    return JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, '').trim().split('\n').filter((l) => l.startsWith('{')).pop());
+  } catch (_) { return null; }
+};
+
+const gens = genFiles.map(readJson).filter(Boolean);
+const cap = capFile && fs.existsSync(capFile) ? readJson(capFile) : null;
+if (!gens.length) {
+  console.error('Generator nəticəsi oxunmadı (generatorlar çökmüş ola bilər — results qovluğundakı .err fayllarına baxın)');
+  process.exit(2);
+}
+
+const sum = (k) => gens.reduce((a, g) => a + ((g.counters && g.counters[k]) || 0), 0);
+const counters = {};
+gens.forEach((g) => Object.keys(g.counters || {}).forEach((k) => { counters[k] = sum(k); }));
+const errors = {};
+gens.forEach((g) => Object.entries(g.errors || {}).forEach(([k, v]) => { errors[k] = (errors[k] || 0) + v; }));
+// Gecikmə: generatorlar arası ən pisi (temkinli) — faizlər birləşdirilə bilməz
+const latency = {};
+gens.forEach((g) => Object.entries(g.latencyMs || {}).forEach(([k, v]) => {
+  const a = latency[k] || { n: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+  latency[k] = { n: a.n + v.n, p50: Math.max(a.p50, v.p50), p95: Math.max(a.p95, v.p95), p99: Math.max(a.p99, v.p99), max: Math.max(a.max, v.max) };
+}));
+
+const cfg = gens[0].config || {};
+const drivers = gens.reduce((a, g) => a + ((g.config && g.config.DRIVERS) || 0), 0);
+const customers = gens.reduce((a, g) => a + ((g.config && g.config.OPEN_CUSTOMERS) || 0), 0);
+const rate = gens.reduce((a, g) => a + ((g.config && g.config.ORDER_RATE) || 0), 0);
+const created = counters.ordersCreated || 0;
+const cancelled = counters.cancelledByCustomer || 0;
+const completed = counters.completed || 0;
+const createFail = counters.orderCreateFail || 0;
+const completion = created - cancelled > 0 ? completed / (created - cancelled) : 0;
+const sockErr = counters.sockErr || 0;
+const totalErrors = Object.values(errors).reduce((a, v) => a + v, 0);
+const orderP95 = (latency['POST /customers/orders'] || {}).p95 || 0;
+const healthP95 = (latency['GET /health (event loop)'] || {}).p95 || 0;
+
+// Qərar meyarları (sınaqlarda müşahidə olunan sağlam vəziyyətə görə; sonda tamamlanmamış səfərlər üçün ehtiyat)
+const reasons = [];
+if (created < rate * (cfg.DURATION || 60) * 0.8) reasons.push(`sifariş az yaradıldı (${created})`);
+if (completion < 0.9) reasons.push(`tamamlanma ${Math.round(completion * 100)}% (< 90%)`);
+if (createFail > Math.max(2, created * 0.02)) reasons.push(`sifariş yaratma xətası ${createFail}`);
+if (orderP95 > 2000) reasons.push(`sifariş yaratma p95 ${orderP95} ms (> 2000)`);
+if (healthP95 > 1000) reasons.push(`server cavab gecikməsi p95 ${healthP95} ms (> 1000)`);
+if (sockErr > (drivers + customers) * 0.05) reasons.push(`soket xətası ${sockErr} (> 5%)`);
+if (cap && cap.peakConnections != null && cap.peakConnections < (drivers + customers) * 0.9) {
+  reasons.push(`serverə qoşulan ${cap.peakConnections} / ${drivers + customers} (< 90%)`);
+}
+// Server sağlamdırsa (CPU < 70%, event loop p95 < 200 ms), amma klient tərəfi pisdirsə: problem GENERATORDADIR
+// (yük yaradan kompüter yetişmir — server və generator eyni kompüterdədirsə tez-tez olur). Belə nəticə serverə aid deyil.
+const serverHealthy = cap && cap.maxLoopP95Ms != null && cap.maxLoopP95Ms < 200 && cap.avgCpuPct < 70
+  && cap.peakConnections >= (drivers + customers) * 0.9;
+let verdict = reasons.length ? 'FAIL' : 'PASS';
+if (verdict === 'FAIL' && serverHealthy) {
+  verdict = 'INVALID';
+  reasons.push('server sağlam idi (CPU və gecikmə normal) — yük yaradan kompüter yetişmədi; generator sayını azaldın və ya başqa kompüterdən yük verin');
+}
+
+const out = {
+  label, verdict, reasons,
+  load: { drivers, customers, concurrent: drivers + customers, ordersPerSec: rate, durationSec: cfg.DURATION, client: cfg.CLIENT, generators: gens.length },
+  orders: { created, completed, cancelled, createFail, completionPct: Math.round(completion * 1000) / 10 },
+  sockets: { errors: sockErr, disconnects: counters.disconnects || 0 },
+  totalErrors, errors, latency, server: cap ? { ...cap, timeline: undefined } : null,
+};
+const dir = path.join(__dirname, 'results');
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(path.join(dir, `${label}-summary.json`), JSON.stringify(out, null, 2));
+
+const L = (k) => latency[k] ? `${latency[k].p50} / ${latency[k].p95} / ${latency[k].p99}` : '-';
+console.log(`\n===== ${label}: ${verdict} =====`);
+console.log(`Yük: ${drivers} sürücü + ${customers} sərnişin = ${drivers + customers} eyni vaxtlı, ${rate}/san sifariş, ${cfg.DURATION}s, ${gens.length} generator`);
+console.log(`Sifariş: yaradıldı ${created}, tamamlandı ${completed} (${out.orders.completionPct}%), ləğv ${cancelled}, yaratma xətası ${createFail}`);
+console.log(`Gecikmə p50/p95/p99 (ms): sifariş yarat ${L('POST /customers/orders')} | qəbul ${L('POST /drivers/orders/:id/accept')} | konum ${L('ws location ack')} | server ${L('GET /health (event loop)')}`);
+console.log(`Soket xətası: ${sockErr}, qopma: ${counters.disconnects || 0}, bütün xətalar: ${totalErrors}`);
+if (cap) {
+  console.log(`Server: pik bağlantı ${cap.peakConnections}, proses ${cap.processes}, CPU orta/maks ${cap.avgCpuPct}% / ${cap.maxCpuPct}%, event loop p95 maks ${cap.maxLoopP95Ms} ms, RAM ${cap.maxRssMb} MB, Mongo bağlantı ${cap.maxMongoConn}`);
+  Object.entries(cap.redisPeak || {}).forEach(([p, r]) => console.log(`Redis (${p}): ${r.mb} MB, ${r.ops} əməliyyat/san, ${r.clients} bağlantı`));
+}
+if (reasons.length) console.log(`Səbəb: ${reasons.join('; ')}`);
+console.log(`Tam xülasə: ${path.join(dir, `${label}-summary.json`)}`);
+process.exit(0);
