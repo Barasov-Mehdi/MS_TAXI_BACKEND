@@ -351,7 +351,8 @@ async function writeDocs(docs) {
       .readFileSync(FROM_JSONL, 'utf8')
       .split(/\r?\n/)
       .filter(Boolean)
-      .map(l => JSON.parse(l));
+      .map(l => JSON.parse(l))
+      .map(({area, ...d}) => d); // bina sahəsi yalnız faylda qalır, bazaya yazılmır
     console.log(`${FROM_JSONL}: ${docs.length} ev`);
     if (!DRY) await writeDocs(docs);
     return;
@@ -474,8 +475,12 @@ async function writeDocs(docs) {
   // 5) KnownPlace sənədləri
   const now = new Date();
   const docs = [];
+  // Bina sahəsi (m²) yalnız JSONL faylına yazılır: "kəndi bir kliklə nömrələ" həyətdəki kiçik tikililəri
+  // (köşk, tövlə) onunla ayırır. Bazadakı KnownPlace sənədinə düşmür.
+  const areas = [];
   for (const it of items) {
     if (!it.num) continue;
+    areas.push(Math.round(it.area || 0));
     const village = placeLabel(it.place);
     const street = it.st ? it.st.name : null;
     const name = street ? `${street} ${it.num}` : `${village}, ev ${it.num}`;
@@ -496,7 +501,7 @@ async function writeDocs(docs) {
     });
   }
 
-  fs.writeFileSync(OUT_FILE, docs.map(d => JSON.stringify(d)).join('\n') + '\n');
+  fs.writeFileSync(OUT_FILE, docs.map((d, i) => JSON.stringify(areas[i] ? {...d, area: areas[i]} : d)).join('\n') + '\n');
   const withStreet = items.filter(it => it.num && it.st).length;
   console.log(`Hazırdır: ${docs.length} ev (${withStreet} küçə adı ilə, ${docs.length - withStreet} kənd üzrə) → ${OUT_FILE}`);
 

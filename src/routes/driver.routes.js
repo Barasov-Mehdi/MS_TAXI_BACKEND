@@ -80,6 +80,18 @@ function meExtras(driverDoc) {
  * Order yalnız customerId (Customer sənədi) saxlayır; ad/telefon Customer.userId → User-dədir.
  * Bu route-lar yalnız sürücünün öz sifarişlərini qaytardığı üçün məlumat yalnız həmin sürücüyə açılır.
  */
+const PHONE_AFTER_TRIP_MS = Number(process.env.DRIVER_PHONE_AFTER_TRIP_MIN || 120) * 60 * 1000;
+function phoneVisibleToDriver(o) {
+  if (!o || !o.status) return false;
+  // eslint-disable-next-line global-require
+  const { isActive } = require('../utils/orderStatus');
+  const done = [OrderStatus.TRIP_COMPLETED, OrderStatus.RATING_PENDING, OrderStatus.COMPLETED].includes(o.status);
+  if (!done) return isActive(o.status); // ləğv / vaxtı bitmiş sifariş: nömrə yoxdur
+  // Səfər bitib (qiymətləndirmə gözlənilsə də): yalnız qısa müddət
+  const end = o.completedAt ? new Date(o.completedAt).getTime() : 0;
+  return end > 0 && Date.now() - end < PHONE_AFTER_TRIP_MS;
+}
+
 async function withCustomers(input) {
   const single = !Array.isArray(input);
   const list = single ? [input] : input;
@@ -100,7 +112,10 @@ async function withCustomers(input) {
     return {
       ...obj,
       customerName: (other && other.name) || name,
-      customerPhone: (other && other.phone) || u?.phone || '',
+      // AUDIT FIX (məxfilik): əvvəl sürücü "Sifarişlərim" tarixçəsində (son 50 sifariş) BÜTÜN keçmiş sərnişinlərin
+      // nömrəsini görürdü — nömrə toplamaq mümkün idi. İndi nömrə yalnız aktiv sifarişdə və bitəndən sonra
+      // qısa müddət (unudulmuş əşya və s.) göstərilir.
+      customerPhone: phoneVisibleToDriver(obj) ? (other && other.phone) || u?.phone || '' : '',
       forOther: Boolean(other),
       customerRating: ratingById.get(String(o.customerId)) || null,
     };
@@ -1166,4 +1181,4 @@ router.get('/wallet/transactions', async (req, res, next) => {
 });
 
 module.exports = router;
-module.exports._test = { periodRange, bucketKeys };
+module.exports._test = { periodRange, bucketKeys, phoneVisibleToDriver };

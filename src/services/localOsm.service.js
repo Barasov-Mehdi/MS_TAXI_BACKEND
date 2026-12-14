@@ -300,7 +300,9 @@ async function areaData(bbox) {
       const { area, center } = ringAreaCenter(b.ring);
       if (area < MIN_AREA_M2 && !b.housenumber) return;
       if (!inBox(center)) return;
-      buildings.set(b.osmId, { osmId: b.osmId, center, number: b.housenumber || null, street: b.street || '' });
+      // AUDIT FIX: sahə əvvəl nəticəyə yazılmırdı → yardSmall() heç bir kiçik həyət tikilisini (köşk, tövlə) tanımırdı
+      // və onlar da ev nömrəsi alırdı.
+      buildings.set(b.osmId, { osmId: b.osmId, center, area: Math.round(area), number: b.housenumber || null, street: b.street || '' });
     });
     if (r.housesFile) {
       const rl = readline.createInterface({ input: fs.createReadStream(r.housesFile) });
@@ -316,7 +318,7 @@ async function areaData(bbox) {
         const c = h.location && h.location.coordinates;
         if (!Array.isArray(c) || !inBox(c)) continue;
         const id = String(h.osmId || '').replace(/^auto:/, '');
-        if (id && !buildings.has(id)) buildings.set(id, { osmId: id, center: c, number: null, street: '' });
+        if (id && !buildings.has(id)) buildings.set(id, { osmId: id, center: c, area: Number(h.area) || 0, number: null, street: '' });
       }
     }
   }
