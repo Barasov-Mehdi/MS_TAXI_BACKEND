@@ -99,4 +99,4 @@ if (cap) {
 }
 if (reasons.length) console.log(`Səbəb: ${reasons.join('; ')}`);
 console.log(`Tam xülasə: ${path.join(dir, `${label}-summary.json`)}`);
-process.exit(0);
+process.exit(0);  
