@@ -129,7 +129,7 @@ class SimDriver {
   }
   start() {
     this.s = connect(this.token, this.base);
-    this.s.on('connect_error', () => counters.sockErr++);
+    this.s.on('connect_error', (e) => { counters.sockErr++; err('ws connect', String((e && (e.description && e.description.message) || e.message) || 'x').slice(0, 60)); });
     this.s.on('disconnect', () => { if (!stopping) counters.disconnects++; });
     this.s.on('new_order', (p) => this.onOffer(p));
     this.s.on('connect', () => this.sendLocation());
@@ -216,7 +216,7 @@ const freeCustomers = [];
 const openSockets = [];
 function openCustomer(c, i) {
   const s = connect(c.token, APIS[(i + 1) % APIS.length]);
-  s.on('connect_error', () => counters.sockErr++);
+  s.on('connect_error', (e) => { counters.sockErr++; err('ws connect', String((e && (e.description && e.description.message) || e.message) || 'x').slice(0, 60)); });
   s.on('disconnect', () => { if (!stopping) counters.disconnects++; });
   const center = { latitude: CENTER.lat + rnd(0.05), longitude: CENTER.lng + rnd(0.07) };
   let t0 = 0;
