@@ -13,6 +13,7 @@
  * Köhnə tətbiqlər (push bayrağı yoxdur) əvvəlki kimi sorğu-cavab işləyir.
  */
 const location = require('../services/location.service');
+const overload = require('../utils/overload');
 
 const PUSH_MS = Number(process.env.NEARBY_PUSH_MS || 10000);
 const BATCH = 25;
@@ -60,6 +61,9 @@ async function pushRoom(room, entry) {
 
 async function tick() {
   if (running || !ioRef) return;
+  // Aşırı yükdə "yaxın sürücülər" yeniləməsi bir dövr buraxılır (müştəri köhnə mövqeləri bir az daha görür);
+  // CPU sifariş və səfər əməliyyatlarına qalır.
+  if (overload && typeof overload.isOverloaded === 'function' && overload.isOverloaded()) return;
   running = true;
   try {
     const list = [...rooms.entries()];

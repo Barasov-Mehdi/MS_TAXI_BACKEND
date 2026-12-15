@@ -1,4 +1,5 @@
 const { Server } = require('socket.io');
+const overload = require('../utils/overload');
 const config = require('../config');
 const { User, Customer, Driver, Order } = require('../models');
 const { setIo } = require('./emitter');
@@ -80,9 +81,30 @@ function attachWebsocket(httpServer) {
     maxHttpBufferSize: 100_000, // böyük payload ilə yaddaş doldurma hücumunun qarşısı
     pingInterval: 10_000,
     pingTimeout: 10_000,
+    // Aşırı yük qoruması (utils/overload): limit dolanda yeni bağlantı upgrade səviyyəsində rədd olunur; klient
+    // bunu adi bağlantı xətası kimi görüb öz backoff-u ilə yenidən cəhd edir (köhnə tətbiq versiyaları da).
+    allowRequest: (req, cb) => {
+      const open = io && io.engine ? io.engine.clientsCount : 0;
+      cb(null, overload.allowSocket(req, open, evictOne));
+    },
   });
 
   setIo(io);
+
+  // Limit dolu olanda prioritetli bağlantıya (sürücü / aktiv sifariş) yer açmaq üçün çıxarıla bilən soketlər:
+  // aktiv sifarişi olmayan, sadəcə xəritəyə baxan müştərilər. Transport bağlanır (socket.conn.close): tətbiq bunu
+  // adi qırılma kimi görür və öz backoff-u ilə yenidən qoşulur — yer açılanda geri gəlir.
+  const evictable = new Set();
+  function evictOne() {
+    for (const s of evictable) {
+      evictable.delete(s);
+      if (s.connected) {
+        try { s.conn.close(); } catch (_) { /* */ }
+        return true;
+      }
+    }
+    return false;
+  }
 
   io.use(async (socket, next) => {
     try {
@@ -152,9 +174,15 @@ function attachWebsocket(httpServer) {
       } catch (_) { /* baza müvəqqəti əlçatan deyil: növbəti yoxlamada */ }
     }, REVALIDATE_MS + Math.floor(Math.random() * 30_000));
     if (revalidate.unref) revalidate.unref();
-    socket.on('disconnect', () => clearInterval(revalidate));
+    socket.on('disconnect', () => {
+      clearInterval(revalidate);
+      evictable.delete(socket);
+    });
+    const q = (socket.handshake && socket.handshake.query) || {};
+    if (user.role === 'CUSTOMER' && q.p !== '1') evictable.add(socket);
 
     socket.on('join_order', safe(async (orderId, cb) => {
+      evictable.delete(socket); // aktiv sifarişi var: artıq yer açmaq üçün çıxarılmır
       const reply = typeof cb === 'function' ? cb : () => {};
       if (tooSoon(socket, 'join', 200)) return reply({ error: 'TOO_MANY_REQUESTS' });
       // Səhv id (CastError) əvvəl 500 kimi loglanırdı

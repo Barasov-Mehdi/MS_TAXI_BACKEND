@@ -42,7 +42,8 @@ if (cluster.isPrimary) {
     const slotOf = new Map(); // worker.id -> slot
 
     const fork = (slot) => {
-      const w = cluster.fork({ BARAS_WORKER_SLOT: String(slot) });
+      // BARAS_WORKERS_EFFECTIVE: soket limiti (utils/overload) dyno yaddaşını proseslər arasında bölür
+      const w = cluster.fork({ BARAS_WORKER_SLOT: String(slot), BARAS_WORKERS_EFFECTIVE: String(n) });
       slotOf.set(w.id, slot);
       w.once('listening', () => {
         if (!firstReady) {

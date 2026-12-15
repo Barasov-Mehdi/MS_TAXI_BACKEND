@@ -110,9 +110,11 @@ async function api(name, method, url, token, body, base = API) {
   }
 }
 
-function connect(token, base = API) {
+// priority: tətbiqlərdəki kimi — sürücü və aktiv sifarişli müştəri `?p=1` göndərir (server aşırı yük qoruması, utils/overload)
+function connect(token, base = API, priority = false) {
+  const query = { p: priority ? '1' : '0' };
   return V2
-    ? io(base, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 1000, reconnectionDelayMax: 15000, randomizationFactor: 0.5, timeout: 20000 })
+    ? io(base, { auth: { token }, query, transports: ['websocket'], reconnection: true, reconnectionDelay: 1000, reconnectionDelayMax: 15000, randomizationFactor: 0.5, timeout: 20000 })
     : io(base, { auth: { token }, transports: ['websocket'], reconnection: true, reconnectionDelay: 2000, reconnectionDelayMax: 10000, timeout: 20000 });
 }
 
@@ -128,7 +130,7 @@ class SimDriver {
     this.base = APIS[i % APIS.length];
   }
   start() {
-    this.s = connect(this.token, this.base);
+    this.s = connect(this.token, this.base, true);
     this.s.on('connect_error', (e) => { counters.sockErr++; err('ws connect', String((e && (e.description && e.description.message) || e.message) || 'x').slice(0, 60)); });
     this.s.on('disconnect', () => { if (!stopping) counters.disconnects++; });
     this.s.on('new_order', (p) => this.onOffer(p));
@@ -235,7 +237,7 @@ async function createOrder() {
   if (!c) { counters.noCustomer++; return; }
   const plat = CENTER.lat + rnd(0.05); const plng = CENTER.lng + rnd(0.07);
   const trip = { pickup: { lat: plat, lng: plng }, dropoff: { lat: plat + rnd(0.02), lng: plng + rnd(0.02) }, distanceMeters: 4000, durationMin: 10 };
-  const cs = connect(c.token, c.base);
+  const cs = connect(c.token, c.base, true);
   let sawLoc = false; let sawStatus = false;
   cs.on('driver_location_updated', () => { if (!sawLoc) { sawLoc = true; counters.custSawDriverLocation++; } });
   cs.on('order_status_changed', () => { if (!sawStatus) { sawStatus = true; counters.custSawStatus++; } });

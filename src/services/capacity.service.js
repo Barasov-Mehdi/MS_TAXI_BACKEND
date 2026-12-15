@@ -19,7 +19,8 @@ const instances = require('../utils/instances');
 const KEY = `${process.env.LIVE_LOCATION_PREFIX || 'll'}:capacity`;
 const SAMPLE_MS = 5000;
 const STALE_MS = 20_000;
-const PER_PROCESS = Number(process.env.CAPACITY_PER_PROCESS || 3000);
+// Proses başına soket limiti: aşırı yük qoruması ilə eyni rəqəm (utils/overload, yaddaşdan hesablanır)
+const PER_PROCESS = Number(process.env.CAPACITY_PER_PROCESS || require('../utils/overload').SOCKET_CAP);
 const WARN = 0.6;
 const CRITICAL = 0.8;
 
@@ -73,6 +74,7 @@ function sample() {
     loopP95Ms: loopP95,
     rssMb: Math.round(process.memoryUsage().rss / 1048576),
     sockets,
+    overload: require('../utils/overload').stats(),
   };
   return last;
 }
@@ -203,6 +205,16 @@ async function overview() {
   const avgCpu = procs.length ? procs.reduce((a, p) => a + (p.cpuPct || 0), 0) / procs.length : 0;
   const maxLoop = procs.reduce((a, p) => Math.max(a, p.loopP95Ms || 0), 0);
   const [mongo, redisInfo] = await Promise.all([mongoStats(), redisStats()]);
+  // Aşırı yük qoruması: rədd edilən bağlantılar / ertələnən sorğular (proses başladıqdan bəri, cəm)
+  const protection = procs.reduce((t, p) => {
+    const o = p.overload || {};
+    return {
+      active: t.active || Boolean(o.overloaded),
+      rejectedSockets: t.rejectedSockets + (o.rejectedSockets || 0),
+      evictedSockets: t.evictedSockets + (o.evictedSockets || 0),
+      shedHttp: t.shedHttp + (o.shedHttp || 0),
+    };
+  }, { active: false, rejectedSockets: 0, evictedSockets: 0, shedHttp: 0 });
 
   // Ən pis göstərici həlledicidir: soket yükü, CPU, event loop gecikməsi
   const ratios = [load, avgCpu / 100, maxLoop / 500];
@@ -215,6 +227,7 @@ async function overview() {
     const cur = mongo.connections.current;
     ratios.push(cur / Math.max(1, cur + mongo.connections.available));
   }
+  if (protection.active) ratios.push(1);
   const worst = Math.max(...ratios);
   const level = levelOf(worst);
 
@@ -239,6 +252,11 @@ async function overview() {
     advice.push('MongoDB bağlantıları limitə yaxındır: Atlas planını böyüdün və ya MONGO_POOL_SIZE-ı azaldın.');
   }
   if (totals.total >= 30000) advice.push('30 000-dən çox eyni vaxtlı tətbiq: SCALING.md-dəki növbəti addımlara keçin (konumların toplu yazılması, Atlas, CDN).');
+  if (protection.active) {
+    advice.unshift('Aşırı yük qoruması İŞLƏYİR: yeni gələnlərin bir hissəsi gözlədilir. Dərhal dyno əlavə edin.');
+  } else if (protection.rejectedSockets || protection.shedHttp) {
+    advice.push(`Qoruma bu yaxınlarda işə düşüb (rədd: ${protection.rejectedSockets} bağlantı, ${protection.shedHttp} sorğu). Pik saatlar üçün dyno sayını artırın.`);
+  }
   if (!advice.length) advice.push('Hər şey normal həddədir. Böyütməyə ehtiyac yoxdur.');
 
   return {
@@ -252,6 +270,7 @@ async function overview() {
     totals,
     avgCpuPct: Math.round(avgCpu),
     maxLoopP95Ms: maxLoop,
+    protection,
     mongo,
     redis: redisInfo,
     advice,

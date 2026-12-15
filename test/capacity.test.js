@@ -26,7 +26,8 @@ test('az yükdə: normal, soketlər rola görə sayılır', async () => {
 
 test('yük 60%-i keçəndə dyno əlavə etmək tövsiyə olunur', async () => {
   const roles = [];
-  for (let i = 0; i < 2000; i++) roles.push(i % 2 ? 'DRIVER' : 'CUSTOMER');
+  // proses limiti utils/overload-dan gəlir (yaddaşsız mühitdə 4000): 3000 soket = 75%
+  for (let i = 0; i < 3000; i++) roles.push(i % 2 ? 'DRIVER' : 'CUSTOMER');
   cap._setIo(fakeIo(roles));
   cap.sample();
   const o = await cap.overview();

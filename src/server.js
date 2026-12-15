@@ -44,6 +44,9 @@ app.use('/health', require('./routes/health.routes'));
 app.use('/app/news-images', require('./routes/app.routes').images);
 // Profil şəkilləri: statik, uzun keşlənir, limitdən kənar
 app.use('/app/avatars', require('./routes/app.routes').avatars);
+// Aşırı yük qoruması: server yüklü olanda kritik olmayan GET-lər 503 alır (sifariş/qəbul/səfər həmişə işləyir)
+const overload = require('./utils/overload');
+app.use(overload.httpMiddleware);
 // Limit giriş etmiş istifadəçi üzrə hesablanır (token imzası yoxlanılır). Mobil operatorlarda (CGNAT) onlarla sürücü
 // eyni IP ilə çıxır və hər sürücü tətbiqi dəqiqədə ~25 sorğu göndərir: yalnız IP üzrə limit hamısını bloklayardı.
 // Token yoxdursa/etibarsızdırsa IP üzrə qalır.
@@ -139,6 +142,7 @@ async function start() {
   require('./utils/instances').start();
   // Kapasite monitorinqi: hər proses öz soket / CPU / event loop göstəricilərini Redis-ə yazır (admin → Kapasite)
   require('./services/capacity.service').start(io);
+  overload.start();
   // Sürücü / sifariş keşi: Mongo dəyişiklik axını ilə bütün instansiyalarda dərhal yenilənir
   require('./services/hotCache.service').start();
   startDispatchLoop({ isLeader });
@@ -185,6 +189,7 @@ async function shutdown(signal) {
     require('./services/map.service').stopHealthMonitor();
     require('./services/hotCache.service').stop();
     await require('./services/capacity.service').stop();
+    overload.stop();
     await require('./utils/instances').stop();
     require('./websocket/nearbyPush').stop();
     await require('./services/location.service').stopPersistBatching();
