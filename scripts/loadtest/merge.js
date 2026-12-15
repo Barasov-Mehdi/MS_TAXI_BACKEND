@@ -69,7 +69,7 @@ if (verdict === 'FAIL' && serverHealthy) {
   if (healthP95 > 0 && healthP95 < 1000) {
     // Klient /health-i tez alır (generator yetişir), server CPU-su boşdur, amma API yavaşdır:
     // darboğaz serverin gözlədiyi xarici asılılıqdadır (adətən MongoDB: tier limiti, region gecikməsi, kilid).
-    reasons.push(`server CPU boşdur və /health tezdir (p95 ${healthP95} ms), amma bazaya toxunan sorğular yavaşdır — darboğaz MongoDB-dədir (tier limiti / region gecikməsi)`);
+    reasons.push(`server CPU boşdur və /health tezdir (p95 ${healthP95} ms), amma API sorğuları yavaşdır — server nəyisə GÖZLƏYİR (baza, kilid, ardıcıl sorğular). Atlas Metrics-də CPU/növbə yüksəkdirsə baza, deyilsə tətbiq daxili gözləmə; server logunda "[order] yavaş yaratma" sətirlərinə baxın`);
   } else {
     verdict = 'INVALID';
     reasons.push('server sağlam idi (CPU və gecikmə normal) — yük yaradan kompüter yetişmədi; generator sayını azaldın və ya başqa kompüterdən yük verin');
@@ -99,4 +99,4 @@ if (cap) {
 }
 if (reasons.length) console.log(`Səbəb: ${reasons.join('; ')}`);
 console.log(`Tam xülasə: ${path.join(dir, `${label}-summary.json`)}`);
-process.exit(0);  
+process.exit(0);

@@ -1113,6 +1113,7 @@ function pricingBody(body) {
 router.post('/pricing-rules', requireSuperAdmin, async (req, res, next) => {
   try {
     const rule = await PricingRule.create(pricingBody(req.body));
+    require('../services/pricing.service').invalidateRuleCache();
     await audit(req, 'PRICING_CREATE', 'PricingRule', rule._id, null, rule.toObject());
     ok(res, { rule }, {}, 201);
   } catch (e) { next(e); }
@@ -1125,6 +1126,7 @@ router.patch('/pricing-rules/:id', requireSuperAdmin, async (req, res, next) => 
     Object.assign(rule, pricingBody(req.body));
     rule.version += 1;
     await rule.save();
+    require('../services/pricing.service').invalidateRuleCache();
     await audit(req, 'PRICING_UPDATE', 'PricingRule', rule._id, null, rule.toObject());
     ok(res, { rule });
   } catch (e) { next(e); }

@@ -32,6 +32,7 @@ async function migrateLegacyVehicleTypes() {
     changed += (a.modifiedCount || 0) + (b.modifiedCount || 0);
   }
   if (changed) console.log(`[pricing] köhnə sinif adları yeniləndi: ${changed} qeyd`);
+  if (changed) ruleCache.clear();
   return changed;
 }
 const DEFAULT_SPEED_KMH = 30;
@@ -44,7 +45,7 @@ const MAX_PLAUSIBLE_SPEED_KMH = 100;
  * Nəqliyyat sinfi üçün aktiv tarif. Həmin sinif üçün qayda yoxdursa 'basic',
  * o da yoxdursa istənilən aktiv qayda istifadə olunur.
  */
-async function getActiveRule(vehicleType = 'basic') {
+async function loadActiveRule(vehicleType) {
   const latest = (filter) => PricingRule.findOne({ active: true, ...filter }).sort({ updatedAt: -1 });
   let rule = await latest(vehicleType === 'basic'
     ? { $or: [{ vehicleType: 'basic' }, { vehicleType: { $exists: false } }] }
@@ -54,6 +55,24 @@ async function getActiveRule(vehicleType = 'basic') {
   }
   if (!rule) rule = await latest({});
   return rule;
+}
+
+// Tarif hər qiymət sorğusunda / sifarişdə bazadan oxunurdu (sifariş başına 2 dəfə). Qısa keş: admin tarifi dəyişəndə
+// bu prosesdə dərhal silinir, digər serverlərdə ən gec PRICING_CACHE_MS sonra yenilənir (ayarlar keşi kimi).
+const PRICING_CACHE_MS = Number(process.env.PRICING_CACHE_MS || 5000);
+const ruleCache = new Map(); // vehicleType -> { at, promise }
+async function getActiveRule(vehicleType = 'basic') {
+  if (!(PRICING_CACHE_MS > 0)) return loadActiveRule(vehicleType);
+  const hit = ruleCache.get(vehicleType);
+  if (hit && Date.now() - hit.at < PRICING_CACHE_MS) return hit.promise;
+  const promise = loadActiveRule(vehicleType);
+  ruleCache.set(vehicleType, { at: Date.now(), promise });
+  promise.catch(() => ruleCache.delete(vehicleType));
+  return promise;
+}
+
+function invalidateRuleCache() {
+  ruleCache.clear();
 }
 
 /**
@@ -243,6 +262,7 @@ module.exports = {
   calculateTripPrice,
   roundPrice,
   getActiveRule,
+  invalidateRuleCache,
   priceFromBands,
   resolveTripMetrics,
   resolveTripMetricsAsync,

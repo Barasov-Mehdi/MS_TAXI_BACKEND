@@ -165,6 +165,25 @@ async function retryTransient(fn) {
   }
 }
 
+// Testlərdə (NODE_ENV=test) köhnə ardıcıllıq: ilk təklif cavabdan əvvəl göndərilir.
+const DISPATCH_INLINE = process.env.DISPATCH_INLINE
+  ? process.env.DISPATCH_INLINE === 'true'
+  : process.env.NODE_ENV === 'test';
+// Yavaş sifariş yaratma: hansı mərhələ gecikdi (log). 0 = söndürülüb.
+const ORDER_SLOW_MS = Number(process.env.ORDER_SLOW_MS || 1500);
+function stageTimer() {
+  const t0 = Date.now();
+  let last = t0;
+  const parts = [];
+  return {
+    mark(name) { const n = Date.now(); parts.push(`${name}=${n - last}`); last = n; },
+    done(orderId) {
+      const total = Date.now() - t0;
+      if (ORDER_SLOW_MS > 0 && total >= ORDER_SLOW_MS) console.warn(`[order] yavaş yaratma ${total} ms (${parts.join(' ')}) order=${orderId}`);
+    },
+  };
+}
+
 async function createOrderUnlocked({
   customer,
   user,
@@ -192,11 +211,12 @@ async function createOrderUnlocked({
     if (existing) return existing;
   }
 
+  const timer = stageTimer();
   // İstifadəçi adı yoxdursa server özü yaradır (əvvəl USERNAME_REQUIRED qaytarılırdı və müştəri ilk sifarişdə
   // forma doldururdu). Bax: services/username.service.js
-  if (!user.username) await ensureUsername(user);
+  const usernameP = user.username ? null : ensureUsername(user);
 
-  const active = await Order.findOne({
+  const activeP = Order.findOne({
     customerId: customer._id,
     status: {
       $nin: [
@@ -211,50 +231,65 @@ async function createOrderUnlocked({
       ],
     },
   });
-  if (active) throw new AppError('ACTIVE_ORDER_EXISTS', 'Customer already has an active order', 409);
 
+  // Sinxron yoxlamalar: sorğular başlamazdan əvvəl də səhv cavab verilə bilər, amma köhnə ardıcıllıq saxlanılır
+  // (aktiv sifariş xətası birinci) — ona görə xətalar paralel sorğular bitdikdən sonra atılır.
+  let syncError = null;
   // Hələlik onlayn ödəniş inteqrasiyası yoxdur: CARD/WALLET qəbul olunarsa sərnişin ödənişsiz gedə bilər.
   if (paymentMethod && String(paymentMethod).toUpperCase() !== 'CASH') {
-    throw new AppError('PAYMENT_METHOD_UNSUPPORTED', 'Hazırda yalnız nağd ödəniş mövcuddur', 400);
+    syncError = new AppError('PAYMENT_METHOD_UNSUPPORTED', 'Hazırda yalnız nağd ödəniş mövcuddur', 400);
   }
-
   vehicleType = pricingService.normalizeVehicleType(vehicleType);
-  if (!pricingService.VEHICLE_TYPES.includes(vehicleType)) {
-    throw new AppError('INVALID_VEHICLE_TYPE', 'Unknown vehicle type', 400);
+  if (!syncError && !pricingService.VEHICLE_TYPES.includes(vehicleType)) {
+    syncError = new AppError('INVALID_VEHICLE_TYPE', 'Unknown vehicle type', 400);
   }
   const stopList = stops && stops.length ? stops : [destination];
-  const { distanceMeters, durationMin } = await pricingService.resolveTripMetricsAsync({
-    points: [pickup, ...stopList],
-    distanceMeters: clientDistance,
-    durationMin: clientDuration,
-  });
-  // Qiymət həmişə serverdə hesablanır; müştəridən qiymət qəbul edilmir.
-  // Avtomatik tələb çarpanı (ayar söndürülüdürsə 1): qiymət təklifi ilə eyni xanadan, eyni keşdən gəlir.
-  // Müştərinin öz axtarılan sifarişləri tələb sayılmır (öz sifarişi üzündən baha ödəməsin)
-  const demandMultiplier = await surgeService
-    .getDemandMultiplier(pickup.lat, pickup.lng, { customerId: customer && customer._id })
-    .catch(() => 1);
+
+  // Bir-birindən asılı olmayan oxumalar PARALEL (əvvəl ~10 sorğu ardıcıl gedirdi: yük altında hər biri
+  // növbə gözlədiyindən sifariş yaratma p95 saniyələrə çıxırdı).
+  const [active, metrics, demandMultiplier, pendingFees, dispatchFields, orderCity, settings] = await Promise.all([
+    activeP,
+    syncError ? null : pricingService.resolveTripMetricsAsync({
+      points: [pickup, ...stopList],
+      distanceMeters: clientDistance,
+      durationMin: clientDuration,
+    }),
+    // Avtomatik tələb çarpanı (ayar söndürülüdürsə 1): qiymət təklifi ilə eyni xanadan, eyni keşdən gəlir.
+    // Müştərinin öz axtarılan sifarişləri tələb sayılmır (öz sifarişi üzündən baha ödəməsin)
+    syncError ? 1 : surgeService
+      .getDemandMultiplier(pickup.lat, pickup.lng, { customerId: customer && customer._id })
+      .catch(() => 1),
+    // Əvvəlki ləğv(lər)dən qalan haqq: nağd ödənişdə bu səfərin qiymətinə əlavə olunur
+    syncError ? [] : feesService.pendingFeesOf(customer._id),
+    dispatchService.initialDispatchFields(),
+    // Regional ofis üçün: sifariş hansı şəhərə aiddir (sürücü tapılmasa da ofis görsün)
+    syncError ? null : require('./city.service').cityForPoint(pickup.lat, pickup.lng).catch(() => null),
+    getSettings(),
+    usernameP,
+  ]);
+  timer.mark('reads');
+  if (active) throw new AppError('ACTIVE_ORDER_EXISTS', 'Customer already has an active order', 409);
+  if (syncError) throw syncError;
+  const { distanceMeters, durationMin } = metrics;
   const tripInput = { distanceMeters, durationMin, stopCount: stopList.length - 1, vehicleType, demandMultiplier };
 
-  const quote = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: 0 });
+  // Qiymət həmişə serverdə hesablanır; müştəridən qiymət qəbul edilmir.
   let promo = null;
   let discountMinor = 0;
+  let priced;
   if (promoCode) {
+    const quote = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: 0 });
     const r = await promoService.validateAndQuote(promoCode, customer._id, quote.finalPriceMinor, user._id);
     promo = r.promo;
     discountMinor = r.discountMinor;
   }
-  const priced = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: discountMinor });
-  // Əvvəlki ləğv(lər)dən qalan haqq: nağd ödənişdə bu səfərin qiymətinə əlavə olunur
-  const pendingFees = await feesService.pendingFeesOf(customer._id);
+  // Promo yoxdursa endirimsiz qiymət elə yekun qiymətdir: tarif ikinci dəfə hesablanmır
+  priced = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: discountMinor });
   const debtMinor = feesService.sumFees(pendingFees);
   priced.cancellationDebtMinor = debtMinor;
   priced.finalPriceMinor += debtMinor;
   priced.initialFinalPriceMinor = priced.finalPriceMinor;
-
-  const dispatchFields = await dispatchService.initialDispatchFields();
-  // Regional ofis üçün: sifariş hansı şəhərə aiddir (sürücü tapılmasa da ofis görsün)
-  const orderCity = await require('./city.service').cityForPoint(pickup.lat, pickup.lng).catch(() => null);
+  timer.mark('price');
 
   let order;
   const session = await mongoose.startSession();
@@ -283,7 +318,7 @@ async function createOrderUnlocked({
         childMode: Boolean(childMode),
         // PIN: uşaq rejimi / bu sifariş üçün istənib / müştərinin ayarı (Ayarlar → Səfər PIN-i) / admin hamı üçün
         requirePin:
-          Boolean(childMode) || Boolean(requirePinAsked) || Boolean(customer.tripPinEnabled) || Boolean((await getSettings()).tripPinEnabled),
+          Boolean(childMode) || Boolean(requirePinAsked) || Boolean(customer.tripPinEnabled) || Boolean(settings.tripPinEnabled),
         promoCode: promoCode ? String(promoCode).toUpperCase() : null,
         pricingSnapshot: priced,
         collectedFees: pendingFees.map((f) => ({ orderId: f.orderId, driverId: f.driverId, amountMinor: f.amountMinor })),
@@ -315,14 +350,24 @@ async function createOrderUnlocked({
     session.endSession();
   }
 
-  // Sifariş artıq commit olunub: dispatch xətası sifarişi itirməməlidir (worker təkrar cəhd edəcək).
-  try {
-    await dispatchService.startDispatch(order._id);
-  } catch (e) {
-    console.error('initial dispatch failed for order', String(order._id), e);
-  }
+  timer.mark('commit');
+
+  // Sifariş artıq commit olunub: dispatch xətası sifarişi itirməməlidir (worker təkrar cəhd edəcək:
+  // dispatchDueAt = indi, ona görə dispatch dövrü onu ən gec bir tick sonra götürür).
+  // Defolt: ilk təklif cavabdan SONRA göndərilir — sürücü axtarışı (geo sorğu, kilidlər) müştərinin sifariş
+  // sorğusunu gözlətmir. DISPATCH_INLINE=true köhnə davranışı (cavabdan əvvəl ilk təklif) qaytarır.
+  const runDispatch = () => dispatchService.startDispatch(order._id)
+    .catch((e) => console.error('initial dispatch failed for order', String(order._id), e));
   adminFeed.orderChanged(order._id);
-  return (await Order.findById(order._id)) || order;
+  if (DISPATCH_INLINE) {
+    await runDispatch();
+    timer.mark('dispatch');
+    timer.done(order._id);
+    return (await Order.findById(order._id)) || order;
+  }
+  setImmediate(runDispatch);
+  timer.done(order._id);
+  return order;
 }
 
 const ORDER_LOCK_MS = 15000;
