@@ -111,6 +111,19 @@ async function api(name, method, url, token, body, base = API) {
 }
 
 // priority: tətbiqlərdəki kimi — sürücü və aktiv sifarişli müştəri `?p=1` göndərir (server aşırı yük qoruması, utils/overload)
+// Generatorun öz CPU-su: 100%-ə yaxındırsa ölçülən gecikmələr generatorun özündəndir (nəticə etibarsız)
+let genCpuPrev = process.cpuUsage();
+let genCpuAt = Date.now();
+function genCpu() {
+  const now = Date.now();
+  const cur = process.cpuUsage();
+  const used = (cur.user - genCpuPrev.user) + (cur.system - genCpuPrev.system);
+  const pct = now > genCpuAt ? Math.round((used / ((now - genCpuAt) * 1000)) * 100) : 0;
+  genCpuPrev = cur;
+  genCpuAt = now;
+  return pct;
+}
+
 function connect(token, base = API, priority = false) {
   const query = { p: priority ? '1' : '0' };
   return V2
@@ -327,7 +340,7 @@ function pct(a, p) { if (!a.length) return null; const s = [...a].sort((x, y) =>
   const t0 = Date.now();
   // Zaman xətti: uzun testdə sabitlik (gecikmə / xəta / tamamlanma trendləri, yük generatorunun yaddaşı)
   const tl = setInterval(async () => {
-    const row = { t: Math.round((Date.now() - t0) / 1000), rps: +(window.reqs / TIMELINE_S).toFixed(1), errPerSec: +(window.errors / TIMELINE_S).toFixed(2), created: window.created, completed: window.completed, connectedDrivers: drivers.filter((d) => d.s && d.s.connected).length, genHeapMB: Math.round(process.memoryUsage().heapUsed / 1e6) };
+    const row = { t: Math.round((Date.now() - t0) / 1000), rps: +(window.reqs / TIMELINE_S).toFixed(1), errPerSec: +(window.errors / TIMELINE_S).toFixed(2), created: window.created, completed: window.completed, connectedDrivers: drivers.filter((d) => d.s && d.s.connected).length, genHeapMB: Math.round(process.memoryUsage().heapUsed / 1e6), genCpuPct: genCpu() };
     const h = lat['GET /health (event loop)'];
     if (h && h.arr.length) row.healthP95 = Math.round(pct(h.arr.slice(-60), 95));
     window = { reqs: 0, errors: 0, completed: 0, created: 0 };
