@@ -189,14 +189,57 @@ async function get(driverId) {
   return parseHash(arr);
 }
 
-/** Bir neçə sürücü üçün (əmrlər avtomatik bir paketdə gedir). Map<id, konum>. */
+/**
+ * Qısa proses daxili keş (getMany üçün): "yaxın sürücülər" hesablamaları eyni sürücünü bir saniyə ərzində dəfələrlə
+ * oxuyurdu. Ölçülüb (Dekabr 2026, 2 000 tətbiq): Redis əmrlərinin 85%-i bu HMGET-lər idi. Böyük miqyasda (on minlərlə
+ * tətbiq) tək Redis-in ilk tıxanacağı yer budur. Konum hər 3-5 san gəlir; 1 san köhnəlik xəritədə görünmür.
+ * LIVE_READ_CACHE_MS=0 — söndürülür.
+ */
+const READ_CACHE_MS = Number.isFinite(Number(process.env.LIVE_READ_CACHE_MS)) ? Number(process.env.LIVE_READ_CACHE_MS) : 1000;
+const READ_CACHE_MAX = 50000;
+const readCache = new Map(); // id -> { at, v }
+function cacheGet(id, now) {
+  const e = readCache.get(id);
+  if (!e) return undefined;
+  if (now - e.at > READ_CACHE_MS) {
+    readCache.delete(id);
+    return undefined;
+  }
+  return e;
+}
+function cacheSet(id, v, now) {
+  if (readCache.size >= READ_CACHE_MAX) {
+    // köhnələrin təmizlənməsi: ən köhnə 10%
+    let n = Math.ceil(READ_CACHE_MAX / 10);
+    for (const k of readCache.keys()) {
+      readCache.delete(k);
+      if (--n <= 0) break;
+    }
+  }
+  readCache.set(id, { at: now, v });
+}
+
+/** Bir neçə sürücü üçün (əmrlər bir paketdə gedir; son 1 san oxunanlar keşdən). Map<id, konum>. */
 async function getMany(ids) {
   const out = new Map();
   if (!ids.length) return out;
-  const rows = await runMany(ids.map((id) => ['HMGET', hashKey(id), ...FIELDS]));
-  ids.forEach((id, i) => {
+  const now = Date.now();
+  const need = [];
+  for (const raw of ids) {
+    const id = String(raw);
+    const hit = READ_CACHE_MS > 0 ? cacheGet(id, now) : undefined;
+    if (hit) {
+      if (hit.v) out.set(id, hit.v);
+    } else {
+      need.push(id);
+    }
+  }
+  if (!need.length) return out;
+  const rows = await runMany(need.map((id) => ['HMGET', hashKey(id), ...FIELDS]));
+  need.forEach((id, i) => {
     const v = parseHash(rows[i]);
-    if (v) out.set(String(id), v);
+    if (READ_CACHE_MS > 0) cacheSet(id, v, now);
+    if (v) out.set(id, v);
   });
   return out;
 }
@@ -206,13 +249,24 @@ const s = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ?
 /** Yeni GPS ölçməsi: GEO + hash + canlılıq. */
 async function write(driverId, { lat, lng, accuracy, heading, speed, ts, fixAt, updatedAt }) {
   const id = String(driverId);
-  await Promise.all([
-    run(['GEOADD', GEO_KEY, lng, lat, id]),
-    run(['HSET', hashKey(id), 'lat', lat, 'lng', lng, 'acc', s(accuracy), 'hd', s(heading), 'sp', s(speed), 'ts', s(ts), 'fix', s(fixAt), 'up', s(updatedAt)]),
-    run(['EXPIRE', hashKey(id), HASH_TTL_SEC]),
-    run(['ZADD', ALIVE_KEY, updatedAt, id]),
-  ]);
+  readCache.delete(id); // bu prosesdə köhnə oxu qalmasın
+  const cmds = [
+    ['GEOADD', GEO_KEY, lng, lat, id],
+    ['HSET', hashKey(id), 'lat', lat, 'lng', lng, 'acc', s(accuracy), 'hd', s(heading), 'sp', s(speed), 'ts', s(ts), 'fix', s(fixAt), 'up', s(updatedAt)],
+    ['ZADD', ALIVE_KEY, updatedAt, id],
+  ];
+  // TTL hər konumda yox, ömrünün üçdə biri keçəndə yenilənir (miqyasda Redis əmrlərinin ~20%-i EXPIRE idi)
+  const nowMs = Date.now();
+  const last = expireAt.get(id) || 0;
+  if (nowMs - last > (HASH_TTL_SEC * 1000) / 3) {
+    cmds.push(['EXPIRE', hashKey(id), HASH_TTL_SEC]);
+    expireAt.set(id, nowMs);
+    if (expireAt.size > 200000) expireAt.clear();
+  }
+  // Bir pipeline, bir taymer (əvvəl 4 ayrı əmr, hər birinə ayrıca taymer)
+  await runMany(cmds);
 }
+const expireAt = new Map(); // id -> son EXPIRE vaxtı (bu prosesdə)
 
 /** Koordinat dəyişmədən "canlıdır" (heartbeat / zəif GPS). */
 async function touch(driverId, updatedAt) {
@@ -386,6 +440,7 @@ module.exports = {
   ready,
   get,
   getMany,
+  _clearReadCache: () => readCache.clear(),
   write,
   touch,
   markPersisted,

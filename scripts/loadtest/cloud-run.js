@@ -6,9 +6,13 @@
  *   heroku run -s standard-2x -a <staging-app> -- node scripts/loadtest/cloud-run.js <API> "500:500,1000:1000"
  *   heroku run -s standard-2x -a <staging-app> -- node scripts/loadtest/cloud-run.js <API> auto
  *     auto: yük özü artırılır (AUTO_START=6000-dən, hər dəfə +AUTO_STEP=1000 eyni vaxtlı tətbiq, yarısı sürücü)
- *     ilk keçməyən kademəyə qədər; nəticə: keçən ən böyük kademə = maksimum. AUTO_MAX (11000) yük maşınının
- *     öz həddidir; ona çatılarsa "server bundan da çoxunu kaldırır" deyilir.
+ *     ilk keçməyən kademəyə qədər; nəticə: keçən ən böyük kademə = maksimum. AUTO_MAX (maşın sayı × 7000) yük
+ *     maşınlarının öz həddidir; ona çatılarsa "server bundan da çoxunu kaldırır" deyilir.
  *
+ * Bir neçə yük maşını (paylanmış test, bir maşın ~6 000 virtual telefona qədər):
+ *   SHARDS=3 SHARD=0 RUN_ID=x ... (əsas: hesabları yaradır, server ölçür, nəticəni birləşdirir)
+ *   SHARDS=3 SHARD=1 RUN_ID=x ... / SHARD=2 ...  (heroku run:detached ilə)
+ *   Maşınlar staging Redis-i (REDIS_URL) üzərindən razılaşır: eyni anda başlayır, nəticələr əsasda birləşir.
  * Dyno-da artıq olanlar: MONGODB_URI (staging bazası), JWT_ACCESS_SECRET, ADMIN_PASSWORD.
  * Təhlükəsizlik: seed/prep yalnız ünvanında staging/stg/loadtest olan bazada işləyir; API-də "prod" olsa dayanır.
  * İstəyə bağlı env: DURATION (120), GENS (generator sayı, avtomatik), KEEP_GOING=1, RATE (sifariş/san, avtomatik).
@@ -20,13 +24,19 @@ const { spawn, execSync } = require('child_process');
 const ROOT = path.join(__dirname, '..', '..');
 const API = (process.argv[2] || '').replace(/\/+$/, '');
 const AUTO = (process.argv[3] || '').trim().toLowerCase() === 'auto';
+const SHARDS_ENV = Math.max(1, Number(process.env.SHARDS || 1));
+const PER_MACHINE_ENV = Number(process.env.PER_MACHINE || 7000);
 const AUTO_START = Number(process.env.AUTO_START || 6000);
 const AUTO_STEP = Number(process.env.AUTO_STEP || 1000);
-const AUTO_MAX = Number(process.env.AUTO_MAX || 11000);
+// Bir neçə maşında addım faizlə böyüyür (6 000 → 7 500 → 9 400 ...): yüksək rəqəmlərə tez çatmaq üçün
+const AUTO_GROWTH = Number(process.env.AUTO_GROWTH || (SHARDS_ENV > 1 ? 1.25 : 1));
+const AUTO_MAX = Number(process.env.AUTO_MAX || SHARDS_ENV * PER_MACHINE_ENV);
 const STEPS = AUTO
   ? (() => {
     const out = [];
-    for (let t = AUTO_START; t <= AUTO_MAX; t += AUTO_STEP) out.push({ d: Math.floor(t / 2), c: Math.ceil(t / 2) });
+    for (let t = AUTO_START; t <= AUTO_MAX; t = Math.max(t + AUTO_STEP, Math.round((t * AUTO_GROWTH) / 100) * 100)) {
+      out.push({ d: Math.floor(t / 2), c: Math.ceil(t / 2) });
+    }
     return out;
   })()
   : (process.argv[3] || '500:500,1000:1000,1500:1500,2000:2000,3000:3000')
@@ -34,6 +44,35 @@ const STEPS = AUTO
     .map((s) => { const [d, c] = s.split(':').map(Number); return { d, c }; });
 // Yük maşınının öz CPU-su bu həddi keçərsə ölçülən gecikmələr ona aiddir: nəticə etibarsız sayılır
 const GEN_CPU_LIMIT = Number(process.env.GEN_CPU_LIMIT || 85);
+// Paylanmış test
+const SHARDS = Math.max(1, Number(process.env.SHARDS || 1));
+const SHARD = Math.min(SHARDS - 1, Math.max(0, Number(process.env.SHARD || 0)));
+const MAIN = SHARD === 0;
+const RUN_ID = process.env.RUN_ID || 'single';
+const PER_GEN = Number(process.env.PER_GEN || 2000); // bir generator prosesi neçə virtual telefon
+const PER_MACHINE = PER_MACHINE_ENV; // bir maşın (1 GB) üçün təhlükəsiz hədd (ölçülüb: 7 000 keçdi, 8 000-də yük maşını yaddaşı doldu)
+let rc = null;
+async function coord() {
+  if (rc) return rc;
+  const { createClient } = require('redis');
+  const url = process.env.REDIS_URL;
+  if (!url) die('Paylanmış test üçün REDIS_URL lazımdır');
+  rc = createClient({ url, socket: url.startsWith('rediss://') ? { tls: true, rejectUnauthorized: false } : {} });
+  rc.on('error', () => {});
+  await rc.connect();
+  return rc;
+}
+const K = (x) => `lt:${RUN_ID}:${x}`;
+async function waitKey(key, timeoutMs) {
+  const c = await coord();
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    const v = await c.get(key);
+    if (v !== null) return v;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return null;
+}
 const DURATION = Number(process.env.DURATION || 120);
 const KEEP_GOING = process.env.KEEP_GOING === '1';
 
@@ -76,10 +115,23 @@ function run(cmd, args, env, outFile) {
   const needD = Math.max(1000, ...plan.map((s) => s.d));
   const needC = Math.max(2000, ...plan.map((s) => s.c + Math.ceil(s.rate * (20 + 3 + 260)) + 1000));
 
-  console.log('== Tarif və admin');
-  if (await run('node', ['src/jobs/seed.js'], baseEnv)) die('seed alınmadı');
-  console.log(`== Saxta hesablar: ${needD} sürücü / ${needC} sərnişin`);
-  if (await run('node', ['scripts/loadtest/seed.js', String(needD), String(needC)], baseEnv)) die('loadtest seed alınmadı');
+  const accFile = path.join(__dirname, 'accounts.json');
+  if (MAIN) {
+    console.log('== Tarif və admin');
+    if (await run('node', ['src/jobs/seed.js'], baseEnv)) die('seed alınmadı');
+    console.log(`== Saxta hesablar: ${needD} sürücü / ${needC} sərnişin`);
+    if (await run('node', ['scripts/loadtest/seed.js', String(needD), String(needC)], baseEnv)) die('loadtest seed alınmadı');
+    if (SHARDS > 1) {
+      const c = await coord();
+      await c.set(K('accounts'), fs.readFileSync(accFile, 'utf8'), { EX: 4 * 3600 });
+      console.log(`== Paylanmış test: ${SHARDS} maşın (RUN_ID=${RUN_ID}); digər maşınlar hesabları aldı`);
+    }
+  } else {
+    console.log(`== Paylanmış test: maşın ${SHARD + 1}/${SHARDS} (RUN_ID=${RUN_ID}) — əsas maşının hesabları gözlənilir...`);
+    const acc = await waitKey(K('accounts'), 30 * 60 * 1000);
+    if (!acc) die('Əsas maşından hesablar gəlmədi (30 dəq)');
+    fs.writeFileSync(accFile, acc);
+  }
 
   const resDir = path.join(__dirname, 'results');
   fs.mkdirSync(resDir, { recursive: true });
@@ -87,21 +139,45 @@ function run(cmd, args, env, outFile) {
 
   for (const st of plan) {
     const total = st.d + st.c;
-    const gens = Number(process.env.GENS) || Math.max(1, Math.ceil(total / 2500));
+    const gens = Number(process.env.GENS) || Math.max(SHARDS, Math.ceil(total / (SHARDS > 1 ? PER_GEN : 2500)));
+    // Bu maşının generatorları: qlobal indeks % SHARDS === SHARD
+    const mine = [];
+    for (let g = 0; g < gens; g++) if (g % SHARDS === SHARD) mine.push(g);
+    const perMachine = Math.ceil(total / SHARDS);
+    if (perMachine > PER_MACHINE) {
+      console.log(`!! ${total} tətbiq ${SHARDS} maşına çoxdur (maşın başına ${perMachine} > ${PER_MACHINE}). SHARDS-ı artırın; test dayandırıldı.`);
+      break;
+    }
     const perD = Math.floor(st.d / gens);
     const perC = Math.floor(st.c / gens);
     const label = `D${st.d}-C${st.c}`;
     const ramp = String(Math.max(30, Math.ceil(total / 100)));
     console.log(`\n== KADEME ${label}: ${perD * gens} sürücü + ${perC * gens} sərnişin, ${st.rate}/san sifariş, ${DURATION} san, ${gens} generator`);
 
-    if (await run('node', ['scripts/loadtest/prep.js', String(perD * gens)], baseEnv)) die('prep alınmadı');
-    await new Promise((r) => setTimeout(r, 5000));
+    if (MAIN) {
+      if (await run('node', ['scripts/loadtest/prep.js', String(perD * gens)], baseEnv)) die('prep alınmadı');
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    if (SHARDS > 1) {
+      // Bütün maşınlar eyni anda başlasın
+      const c = await coord();
+      let startAt;
+      if (MAIN) {
+        startAt = Date.now() + 20000;
+        await c.set(K(`go:${label}`), String(startAt), { EX: 3 * 3600 });
+      } else {
+        startAt = Number(await waitKey(K(`go:${label}`), 60 * 60 * 1000));
+        if (!startAt) die('Əsas maşından başlama siqnalı gəlmədi');
+      }
+      const wait = startAt - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    }
 
     const stepEnv = { ...baseEnv, DURATION: String(DURATION), RAMP_S: ramp };
     const capFile = path.join(resDir, `cap-${label}.json`);
-    const jobs = [run('node', ['scripts/loadtest/capmon.js'], stepEnv, capFile)];
+    const jobs = MAIN ? [run('node', ['scripts/loadtest/capmon.js'], stepEnv, capFile)] : [];
     const genFiles = [];
-    for (let g = 0; g < gens; g++) {
+    for (const g of mine) {
       const gf = path.join(resDir, `${label}-g${g}.json`);
       genFiles.push(gf);
       jobs.push(run('node', ['--max-old-space-size=700', 'scripts/loadtest/load.js'], {
@@ -111,6 +187,38 @@ function run(cmd, args, env, outFile) {
       }, gf));
     }
     await Promise.all(jobs);
+
+    if (SHARDS > 1) {
+      const c = await coord();
+      // Hər maşın öz generator nəticələrini paylaşır; əsas maşın hamısını toplayıb birləşdirir
+      for (const gf of genFiles) {
+        let tl = '';
+        try { tl = fs.readFileSync(gf.replace(/\.json$/, '.timeline.jsonl'), 'utf8'); } catch (_) { /* yox */ }
+        let body = '';
+        try { body = fs.readFileSync(gf, 'utf8'); } catch (_) { /* yox */ }
+        await c.rPush(K(`res:${label}`), JSON.stringify({ name: path.basename(gf), body, tl }));
+      }
+      await c.expire(K(`res:${label}`), 3 * 3600);
+      if (!MAIN) {
+        console.log(`== ${label}: bu maşının nəticələri göndərildi, əsas maşının qərarı gözlənilir...`);
+        const v = await waitKey(K(`verdict:${label}`), 20 * 60 * 1000);
+        console.log(`== ${label}: ${v || 'NƏTİCƏ GƏLMƏDİ'}`);
+        if (v !== 'PASS' && !KEEP_GOING) break;
+        continue;
+      }
+      // Əsas maşın: bütün generatorların nəticəsini gözləyir
+      const until = Date.now() + 10 * 60 * 1000;
+      while (Date.now() < until && (await c.lLen(K(`res:${label}`))) < gens) await new Promise((r) => setTimeout(r, 2000));
+      const items = (await c.lRange(K(`res:${label}`), 0, -1)).map((x) => JSON.parse(x));
+      if (items.length < gens) console.log(`!! ${gens} generatordan ${items.length} nəticə gəldi (bəzi maşınlar dayanıb?)`);
+      genFiles.length = 0;
+      for (const it of items) {
+        const gf = path.join(resDir, it.name);
+        fs.writeFileSync(gf, it.body || '{}');
+        if (it.tl) fs.writeFileSync(gf.replace(/\.json$/, '.timeline.jsonl'), it.tl);
+        genFiles.push(gf);
+      }
+    }
 
     await run('node', ['scripts/loadtest/merge.js', label, capFile, ...genFiles], baseEnv);
     let res = null;
@@ -141,11 +249,18 @@ function run(cmd, args, env, outFile) {
       YukMasiniCPU: genCpuMax ? `${genCpuMax}%` : '-',
     });
     if (res) console.log(`SUMMARY_JSON ${label} ${JSON.stringify({ verdict: res.verdict, reasons: res.reasons, orders: res.orders, sockets: res.sockets, errors: res.errors, server: res.server })}`);
+    if (SHARDS > 1) await (await coord()).set(K(`verdict:${label}`), verdict, { EX: 3 * 3600 });
     if (verdict !== 'PASS' && !KEEP_GOING) { console.log('!! Bu kademe keçmədi — böyük kademələr işə salınmır (KEEP_GOING=1 ilə davam etmək olar).'); break; }
   }
 
+  if (!MAIN) {
+    console.log('== Bu maşının işi bitdi (ümumi nəticə əsas maşındadır).');
+    if (rc) await rc.quit().catch(() => {});
+    return;
+  }
   console.log('\n==== ÜMUMİ NƏTİCƏ ====');
   console.table(table);
+  if (rc) await rc.quit().catch(() => {});
   if (AUTO) {
     const passed = table.filter((r) => r.Netice === 'PASS');
     const best = passed.length ? passed[passed.length - 1] : null;
