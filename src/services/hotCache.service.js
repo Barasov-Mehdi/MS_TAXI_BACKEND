@@ -130,7 +130,7 @@ async function orderForLocation(orderId) {
   }
   stats.orderMisses += 1;
   const t0 = Date.now();
-  const info = await Order.findById(orderId).select('customerId status destination').lean();
+  const info = await Order.findById(orderId).select('customerId driverId status destination').lean();
   if (useCache && info && !((orderInvalidatedAt.get(key) || 0) >= t0)) {
     trim(orderInfo);
     orderInfo.set(key, { at: Date.now(), info });

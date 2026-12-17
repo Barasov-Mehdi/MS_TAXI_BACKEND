@@ -210,6 +210,12 @@ function attachWebsocket(httpServer) {
       }
       socket.join(`order:${orderId}`);
       reply({ ok: true, status: order.status });
+      // Müştəri (yenidən) qoşuldu: sürücünün son konumu dərhal — növbəti GPS ölçməsini gözləmədən
+      if (user.role !== 'DRIVER') {
+        locationService.lastLocationPayload(order)
+          .then((p) => { if (p && socket.connected) socket.emit('driver_location_updated', p); })
+          .catch(() => {});
+      }
     }));
 
     socket.on('driver_location_update', safe(async (payload, cb) => {

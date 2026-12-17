@@ -70,7 +70,36 @@ async function takeMapboxBudget() {
  */
 const osrmHeaders = (url) => (process.env.OSRM_KEY && osrmUrl() && url.startsWith(osrmUrl()) ? { 'x-osrm-key': process.env.OSRM_KEY } : undefined);
 
-async function getJson(url) {
+/**
+ * OSRM dövrə açarı (circuit breaker): server düşəndə hər marşrut sorğusu ROUTE_TIMEOUT_MS (4 san) gözləyib sonra
+ * Mapbox-a keçirdi — tətbiqdə xətt 4+ san gec çəkilirdi və Node-da yüzlərlə asılı sorğu yığılırdı. İndi ardıcıl
+ * OSRM_BREAKER_FAILS şəbəkə / 5xx xətasından sonra OSRM_BREAKER_OPEN_MS ərzində OSRM soruşulmur (birbaşa ehtiyat
+ * yol); müddət bitəndə bir sorğu ilə yenidən yoxlanılır. "NoRoute" kimi cavablar xəta sayılmır (server sağlamdır).
+ */
+const BREAKER_FAILS = () => Math.max(1, Number(process.env.OSRM_BREAKER_FAILS || 3));
+// Testlərdə və yerli inkişafda söndürmək üçün: OSRM_BREAKER_OPEN_MS=0
+const BREAKER_OPEN_MS = () => Number(process.env.OSRM_BREAKER_OPEN_MS || 20_000);
+const breaker = { fails: 0, openUntil: 0 };
+const isOsrm = (url) => !!osrmUrl() && url.startsWith(osrmUrl());
+const osrmAvailable = () => !(BREAKER_OPEN_MS() > 0) || Date.now() >= breaker.openUntil;
+function noteOsrm(ok) {
+  if (ok) {
+    breaker.fails = 0;
+    breaker.openUntil = 0;
+    return;
+  }
+  breaker.fails += 1;
+  if (breaker.fails >= BREAKER_FAILS()) {
+    if (!breaker.openUntil || Date.now() >= breaker.openUntil) {
+      console.warn(`[route] OSRM ardıcıl ${breaker.fails} dəfə cavab vermədi: ${Math.round(BREAKER_OPEN_MS() / 1000)} san ehtiyat yol`);
+    }
+    breaker.openUntil = Date.now() + BREAKER_OPEN_MS();
+  }
+}
+
+const transient = (status) => status === 0 || status === 429 || status >= 500;
+
+async function fetchOnce(url) {
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs()), headers: osrmHeaders(url) });
     const json = await res.json().catch(() => null);
@@ -78,6 +107,23 @@ async function getJson(url) {
   } catch (_) {
     return { status: 0, json: null };
   }
+}
+
+/**
+ * Bir dəfə qısa təkrar: Heroku router / nginx-in təsadüfi 502-503-ü və ya qopan bağlantı marşrutu itirməsin.
+ * Təkrar yalnız ümumi vaxt büdcəsinin yarısından tez bitən xətada edilir (timeout-dan sonra təkrar yoxdur —
+ * tətbiq 8 san gözləyir, ikinci 4 san onu keçərdi).
+ */
+async function getJson(url) {
+  const t0 = Date.now();
+  let r = await fetchOnce(url);
+  // Şəbəkə xətası (status 0) təkrar edilmir: server düşübsə ikinci cəhd yalnız gecikmə əlavə edir
+  if ((r.status === 502 || r.status === 503 || r.status === 504) && Date.now() - t0 < timeoutMs() / 2) {
+    await new Promise((res) => setTimeout(res, 150));
+    r = await fetchOnce(url);
+  }
+  if (isOsrm(url)) noteOsrm(!transient(r.status));
+  return r;
 }
 
 /** OSRM vaxtlarına tıxac əmsalı (marşrut, ayaqlar, addımlar, annotasiya). Mapbox cavabına toxunulmur. */
@@ -114,7 +160,7 @@ async function routeMetrics(points) {
 
   const coords = coordsOf(points);
   let value = null;
-  if (osrmUrl()) {
+  if (osrmUrl() && osrmAvailable()) {
     value = await fetchMetrics(`${osrmUrl()}/route/v1/driving/${coords}?overview=false&steps=false`);
     if (value) {
       value.durationMin = Math.round(value.durationMin * durationFactor() * 10) / 10;
@@ -140,8 +186,16 @@ async function routeMetrics(points) {
  * @param {{steps?:boolean, heading?:number|null, curb?:boolean}} opts
  * @returns {Promise<{code:'Ok', routes:Array, source:'osrm'|'mapbox', cached?:boolean}|null>}
  */
+/**
+ * Eyni marşrut eyni anda bir neçə dəfə soruşulanda (müştəri + sürücü tətbiqi, ekran yenilənməsi, iki instansiya
+ * deyil — bir instansiya daxilində) OSRM-ə BİR sorğu gedir, qalanları onun nəticəsini gözləyir.
+ */
+const inflight = new Map(); // key -> Promise
+
 async function directions(points, opts = {}) {
   if (!Array.isArray(points) || points.length < 2 || points.length > 25) return null;
+  if (points.some((p) => !p || !Number.isFinite(Number(p.lat)) || !Number.isFinite(Number(p.lng))
+    || Math.abs(p.lat) > 90 || Math.abs(p.lng) > 180)) return null;
   const steps = !!opts.steps;
   const heading = Number.isFinite(opts.heading) && opts.heading >= 0 ? Math.round(opts.heading) % 360 : null;
   const curb = opts.curb !== false;
@@ -154,6 +208,17 @@ async function directions(points, opts = {}) {
     return { ...hit.value, cached: true };
   }
 
+  const pending = inflight.get(key);
+  if (pending) {
+    stats.cacheHits += 1;
+    return pending;
+  }
+  const p = computeDirections(points, { steps, heading, curb, key }).finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+async function computeDirections(points, { steps, heading, curb, key }) {
   const coords = coordsOf(points);
   const q = ['alternatives=false', 'geometries=geojson', 'overview=full', `steps=${steps}`];
   if (steps) q.push('annotations=distance,duration');
@@ -172,7 +237,7 @@ async function directions(points, opts = {}) {
   };
 
   let value = null;
-  if (osrmUrl()) {
+  if (osrmUrl() && osrmAvailable()) {
     const json = await tryProvider(`${osrmUrl()}/route/v1/driving`, '', true);
     if (json) {
       applyFactor(json.routes[0], durationFactor());
@@ -204,8 +269,11 @@ async function directions(points, opts = {}) {
 function clearCache() {
   cache.clear();
   dirCache.clear();
+  inflight.clear();
+  breaker.fails = 0;
+  breaker.openUntil = 0;
 }
-const getStats = () => ({ ...stats, cacheSize: dirCache.size, provider: osrmUrl() ? 'osrm' : mapboxToken() ? 'mapbox' : null });
+const getStats = () => ({ ...stats, cacheSize: dirCache.size, osrmBreakerOpen: !osrmAvailable(), provider: osrmUrl() ? 'osrm' : mapboxToken() ? 'mapbox' : null });
 
 function _resetBudget() {
   memDay = '';

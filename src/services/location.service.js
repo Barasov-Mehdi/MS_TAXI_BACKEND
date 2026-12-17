@@ -106,12 +106,59 @@ function odometerStep(prevCoords, latitude, longitude, accuracy) {
  * Konum qəbul edildikdən sonra: səfərdəki sürücünün konumu sərnişinə, odometr, növbə pəncərəsi.
  * addMeters(order, meters): odometri harada saxlamaq (Mongo və ya Redis) çağıran rejim bilir.
  */
+/**
+ * Canlı izləmənin dayandığı statuslar: bitmiş / ləğv olunmuş sifarişə konum göndərilmir. Sürücünün currentOrderId-si
+ * bir neçə yüz ms köhnə qala bilər (keş, paralel transaction) — bu müddətdə əvvəlki müştəri sürücünü görməsin.
+ */
+const TRACKING_DONE = new Set(['COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED', 'SEARCHING_DRIVER']);
+
+/** Sifariş bu sürücüyə aiddir və hələ canlı izlənir? (driverId sahəsi yoxdursa — köhnə keş qeydi — yalnız status) */
+function isTrackable(order, driver) {
+  if (!order || TRACKING_DONE.has(order.status)) return false;
+  if (order.driverId && String(order.driverId) !== String(driver._id)) return false;
+  return true;
+}
+
+/**
+ * GPS sıçrayışı (server tərəfi): əvvəlki ölçmədən bu qədər sürətlə (m/san, ≈250 km/saat) və SPIKE_MIN_M-dən uzağa
+ * "tullanan" ölçmə müştəriyə göndərilmir, koordinat yazılmır (sürücü canlı sayılır). Ardıcıl SPIKE_MAX_REJECTS
+ * ölçmə eyni şeyi deyirsə, deməli əvvəlki nöqtə səhv idi — yeni yer qəbul olunur (sürücü "ilişib" qalmır).
+ * Uzun fasilədən sonra (tunel, GPS itməsi) dt böyük olduğu üçün sürət aşağıdır və ölçmə normal qəbul olunur.
+ */
+const SPIKE_SPEED_MS = Number(process.env.GPS_SPIKE_SPEED_MS || 70);
+const SPIKE_MIN_M = 150;
+const SPIKE_MAX_REJECTS = 2;
+const spikeRejects = new Map(); // driverId -> ardıcıl rədd sayı (soket bir instansiyaya bağlıdır)
+
+function isSpike(driverId, prevCoords, prevTsMs, fix) {
+  const id = String(driverId);
+  if (!prevCoords || (prevCoords[0] === 0 && prevCoords[1] === 0) || !prevTsMs) {
+    spikeRejects.delete(id);
+    return false;
+  }
+  const d = haversineMeters(prevCoords[1], prevCoords[0], fix.latitude, fix.longitude);
+  const dt = Math.max(1, (fix.ts.getTime() - prevTsMs) / 1000);
+  if (d < SPIKE_MIN_M || d / dt <= SPIKE_SPEED_MS) {
+    spikeRejects.delete(id);
+    return false;
+  }
+  const n = (spikeRejects.get(id) || 0) + 1;
+  if (n > SPIKE_MAX_REJECTS) {
+    spikeRejects.delete(id);
+    return false;
+  }
+  if (spikeRejects.size > 100000) spikeRejects.clear();
+  spikeRejects.set(id, n);
+  return true;
+}
+
 async function afterDriverLocation(driver, fix, settings, prevCoords, addMeters) {
   const { latitude, longitude, accuracy, heading, speed, ts, fixAgeMs } = fix;
   if (!driver.currentOrderId) return;
   // Yalnız lazım olan sahələr, BİR sorğu ilə.
   // Keşdən (hotCache): sifarişin statusu / təyinatı dəyişəndə bütün serverlərdə dərhal silinir
-  const order = await hotCache.orderForLocation(driver.currentOrderId);
+  const fetched = await hotCache.orderForLocation(driver.currentOrderId);
+  const order = isTrackable(fetched, driver) ? fetched : null;
   // Faktiki yol (odometr): yalnız səfər zamanı, dəqiq GPS ilə və real hərəkətdə (sıçrayışlar atılır)
   if (order && order.status === 'TRIP_STARTED') {
     const step = odometerStep(prevCoords, latitude, longitude, accuracy);
@@ -121,7 +168,9 @@ async function afterDriverLocation(driver, fix, settings, prevCoords, addMeters)
     // Bir emit: sərnişinin şəxsi otağı + sifariş otağı (eyni soketə hadisə bir dəfə çatır, trafik 2 dəfə az)
     // fixAgeMs: GPS ölçməsinin serverə çatanda yaşı (cihaz saatından asılı deyil). Müştəri tətbiqi bununla
     // maşının animasiyasını gecikməyə görə düzəldir və köhnə koordinatla maşını "irəli qaçırmır".
-    const payload = { orderId: order._id, latitude, longitude, heading, speed, timestamp: ts, fixAgeMs: fixAgeMs || 0 };
+    // accuracy / status əlavə sahələrdir (köhnə tətbiqlər tanımır, təsiri yoxdur): yeni müştəri tətbiqi zəif GPS-li
+    // ölçməni yumşaq tətbiq edir, status ilə izləmə ekranı sifarişin vəziyyətini konumla eyni anda bilir.
+    const payload = { orderId: order._id, latitude, longitude, heading, speed, accuracy, status: order.status, timestamp: ts, fixAgeMs: fixAgeMs || 0 };
     if (typeof realtime.toCustomerAndOrder === 'function') {
       realtime.toCustomerAndOrder(order.customerId, order._id, 'driver_location_updated', payload);
     } else {
@@ -164,6 +213,8 @@ async function updateDriverLocationMongo(driver, fix) {
   if (fix.accuracy != null && fix.accuracy > (settings.maxLocationAccuracyMeters || 80) * 3) {
     return touchAlive();
   }
+  const prevTs = driver.locationMeta && driver.locationMeta.timestamp ? new Date(driver.locationMeta.timestamp).getTime() : null;
+  if (isSpike(driver._id, driver.location && driver.location.coordinates, prevTs, fix)) return touchAlive();
   const now = new Date();
   const fixAt = new Date(now.getTime() - fix.fixAgeMs);
   const prevCoords = driver.location && driver.location.coordinates;
@@ -297,6 +348,8 @@ async function updateDriverLocationLive(driver, fix) {
   if (lastTs && fix.ts.getTime() <= lastTs) return touchAlive();
   const settings = await getSettings();
   if (fix.accuracy != null && fix.accuracy > (settings.maxLocationAccuracyMeters || 80) * 3) return touchAlive();
+  const spikePrev = prev ? [prev.lng, prev.lat] : driver.location && driver.location.coordinates;
+  if (isSpike(id, spikePrev, lastTs, fix)) return touchAlive();
 
   const fixAtMs = nowMs - fix.fixAgeMs;
   const fixAt = new Date(fixAtMs);
@@ -518,4 +571,56 @@ async function findNearbyDriversUncached({ latitude, longitude, radiusM, include
   }));
 }
 
-module.exports = { updateDriverLocation, updateCustomerLocation, findNearbyDrivers, nearbyCell, stopPersistBatching, _flushPersistQueue: flushPersistQueue };
+/**
+ * Sifariş otağına qoşulan (və ya yenidən qoşulan) müştəriyə sürücünün SON konumu dərhal.
+ * Əvvəl soket bərpa olunanda müştəri sürücünün növbəti konumunu (dayanan maşında 15 san-ə qədər) gözləyirdi və
+ * xəritədə köhnə yer qalırdı. Payload adi `driver_location_updated` ilə eynidir (timestamp ilə: müştəri onu
+ * artıq aldığı daha təzə ölçmənin üstünə yazmır). Konum yoxdursa və ya sifariş izlənmirsə null.
+ */
+async function lastLocationPayload(order) {
+  if (!order || !order.driverId || TRACKING_DONE.has(order.status)) return null;
+  const now = Date.now();
+  let lat = null;
+  let lng = null;
+  let meta = {};
+  let fixAt = null;
+  if (live.ready()) {
+    try {
+      const l = await live.get(order.driverId);
+      if (l) {
+        lat = l.lat;
+        lng = l.lng;
+        meta = { accuracy: l.accuracy, heading: l.heading, speed: l.speed, timestamp: l.ts ? new Date(l.ts) : null };
+        fixAt = l.fixAt || l.updatedAt || null;
+      }
+    } catch (_) { /* Mongo-dan */ }
+  }
+  if (lat == null) {
+    const d = await Driver.findById(order.driverId).select('location locationMeta locationFixAt locationUpdatedAt').lean();
+    const c = d && d.location && d.location.coordinates;
+    if (!Array.isArray(c) || (c[0] === 0 && c[1] === 0)) return null;
+    [lng, lat] = c;
+    meta = d.locationMeta || {};
+    fixAt = d.locationFixAt ? new Date(d.locationFixAt).getTime() : d.locationUpdatedAt ? new Date(d.locationUpdatedAt).getTime() : null;
+  }
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return {
+    orderId: order._id,
+    latitude: lat,
+    longitude: lng,
+    heading: meta.heading ?? null,
+    speed: meta.speed ?? null,
+    accuracy: meta.accuracy ?? null,
+    status: order.status,
+    timestamp: meta.timestamp || (fixAt ? new Date(fixAt) : new Date(now)),
+    fixAgeMs: fixAt ? Math.max(0, now - fixAt) : 0,
+    snapshot: true,
+  };
+}
+
+module.exports = {
+  lastLocationPayload,
+  _isSpike: isSpike,
+  _isTrackable: isTrackable,
+  _resetSpikes: () => spikeRejects.clear(),
+  updateDriverLocation, updateCustomerLocation, findNearbyDrivers, nearbyCell, stopPersistBatching, _flushPersistQueue: flushPersistQueue };
