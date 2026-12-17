@@ -107,7 +107,7 @@ function odometerStep(prevCoords, latitude, longitude, accuracy) {
  * addMeters(order, meters): odometri harada saxlamaq (Mongo və ya Redis) çağıran rejim bilir.
  */
 async function afterDriverLocation(driver, fix, settings, prevCoords, addMeters) {
-  const { latitude, longitude, accuracy, heading, speed, ts } = fix;
+  const { latitude, longitude, accuracy, heading, speed, ts, fixAgeMs } = fix;
   if (!driver.currentOrderId) return;
   // Yalnız lazım olan sahələr, BİR sorğu ilə.
   // Keşdən (hotCache): sifarişin statusu / təyinatı dəyişəndə bütün serverlərdə dərhal silinir
@@ -119,7 +119,9 @@ async function afterDriverLocation(driver, fix, settings, prevCoords, addMeters)
   }
   if (order) {
     // Bir emit: sərnişinin şəxsi otağı + sifariş otağı (eyni soketə hadisə bir dəfə çatır, trafik 2 dəfə az)
-    const payload = { orderId: order._id, latitude, longitude, heading, speed, timestamp: ts };
+    // fixAgeMs: GPS ölçməsinin serverə çatanda yaşı (cihaz saatından asılı deyil). Müştəri tətbiqi bununla
+    // maşının animasiyasını gecikməyə görə düzəldir və köhnə koordinatla maşını "irəli qaçırmır".
+    const payload = { orderId: order._id, latitude, longitude, heading, speed, timestamp: ts, fixAgeMs: fixAgeMs || 0 };
     if (typeof realtime.toCustomerAndOrder === 'function') {
       realtime.toCustomerAndOrder(order.customerId, order._id, 'driver_location_updated', payload);
     } else {
