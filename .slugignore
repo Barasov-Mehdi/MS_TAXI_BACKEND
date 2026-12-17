@@ -2,3 +2,8 @@
 osrm/
 # Microsoft bina faylları yalnız import skripti üçündür (44 MB) — serverə lazım deyil
 scripts/data/ms-cache/
+# Serverdə istifadə olunmur (yalnız lokal import / yük testi / test) — Heroku slug-ı ~100 MB kiçilir
+taxi.knownplaces.json
+test3.txt
+test/
+scripts/loadtest/results/

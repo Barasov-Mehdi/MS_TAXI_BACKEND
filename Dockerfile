@@ -8,4 +8,4 @@ COPY src ./src
 COPY scripts ./scripts
 EXPOSE 3000
 USER node
-CMD ["node", "src/server.js"]
+CMD ["node", "src/cluster.js"]
