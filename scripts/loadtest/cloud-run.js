@@ -112,8 +112,17 @@ function run(cmd, args, env, outFile) {
 
   const rateFor = (d, c) => (process.env.RATE ? Number(process.env.RATE) : Math.max(0.5, Math.round(((d + c) / 4000) * 10) / 10));
   const plan = STEPS.map(({ d, c }) => ({ d, c, rate: rateFor(d, c) }));
+  // Generator sayı (aşağıdakı dövrlə EYNİ düstur): hesab ehtiyatı generator sayına görə hesablanır
+  const gensFor = (s) => Number(process.env.GENS) || Math.max(SHARDS, Math.ceil((s.d + s.c) / (SHARDS > 1 ? PER_GEN : 2500)));
   const needD = Math.max(1000, ...plan.map((s) => s.d));
-  const needC = Math.max(2000, ...plan.map((s) => s.c + Math.ceil(s.rate * (20 + 3 + 260)) + 1000));
+  // Hər generator (load.js) öz payında: açıq müştəri + ceil(öz sifariş sürəti × 283) + 50 hesab tələb edir.
+  // AUDIT (Dekabr 2026): əvvəl ehtiyat sabit +1000 idi; 23 generatorda 23 × 50 = 1150 > 1000 olduğu üçün
+  // hər generator ~6 hesab əskik görüb başlamırdı (D20000-C25000: 0 yük, yalançı FAIL).
+  const needC = Math.max(2000, ...plan.map((s) => {
+    const g = gensFor(s);
+    const perGenOrders = Math.ceil((s.rate / g) * (20 + 3 + 260)) + 50;
+    return s.c + g * (perGenOrders + 20) + 1000;
+  }));
 
   const accFile = path.join(__dirname, 'accounts.json');
   if (MAIN) {
@@ -139,7 +148,7 @@ function run(cmd, args, env, outFile) {
 
   for (const st of plan) {
     const total = st.d + st.c;
-    const gens = Number(process.env.GENS) || Math.max(SHARDS, Math.ceil(total / (SHARDS > 1 ? PER_GEN : 2500)));
+    const gens = gensFor(st);
     // Bu maşının generatorları: qlobal indeks % SHARDS === SHARD
     const mine = [];
     for (let g = 0; g < gens; g++) if (g % SHARDS === SHARD) mine.push(g);
