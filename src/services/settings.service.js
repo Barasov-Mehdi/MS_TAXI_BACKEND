@@ -120,6 +120,10 @@ const DEFAULTS = {
   destinationFilterDailyLimit: 2,
   // Sifarişin təyinatı sürücünü hədəfə ən azı bu faiz yaxınlaşdırmalıdır
   destinationFilterMinProgressPct: 20,
+  // Filtr açılandan bu qədər saat sonra avtomatik sönür (sürücü unudanda sifarişsiz qalmasın)
+  destinationFilterMaxHours: 3,
+  // Sürücünün GPS-i hədəfə bu qədər metr yaxınlaşanda (sifarişsiz evə çatdı) filtr avtomatik sönür
+  destinationFilterArriveMeters: 500,
 
   // ---- Unudulmuş əşya: sərnişin səfərdən sonra bu qədər saat ərzində bildirə bilər ----
   lostItemReportHours: 72,

@@ -154,6 +154,8 @@ async function start() {
   require('./services/archive.service').startScheduler(undefined, { isLeader });
   // Admin hesabatları üçün günlük xülasə (bitmiş günlər; yalnız liderdə)
   require('./services/dailyStats.service').startScheduler(undefined, { isLeader });
+  // "Evə gedirəm": vaxtı keçən (3 saat) və ya GPS ilə hədəfə çatan sürücülərin filtri söndürülür (yalnız liderdə)
+  require('./services/destinationFilter.service').startScheduler(undefined, { isLeader });
   // Şəhərlərarası səfərlər: vaxtı bitmiş seçimlər / başlanmamış elanlar / unudulmuş səfərlər (yalnız liderdə)
   require('./services/intercity/intercity.service').startScheduler(undefined, { isLeader });
   // Redis-dəki canlı konum: uzun müddət konum göndərməyən sürücülər axtarışdan çıxarılır (yalnız liderdə)
@@ -183,6 +185,7 @@ async function shutdown(signal) {
     require('./services/scheduledRide.service').stopScheduler();
     require('./services/archive.service').stopScheduler();
     require('./services/dailyStats.service').stopScheduler();
+    require('./services/destinationFilter.service').stopScheduler();
     require('./services/intercity/intercity.service').stopScheduler();
     await require('./services/archive.service').close();
     require('./services/liveLocation.service').stopCleanup();

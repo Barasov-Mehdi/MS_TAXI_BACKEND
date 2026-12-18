@@ -56,6 +56,8 @@ const driverSchema = new mongoose.Schema(
       lng: { type: Number, default: null },
       address: { type: String, default: '' },
       setAt: { type: Date, default: null },
+      // Filtr açılanda sürücünün hədəfə məsafəsi (m): evdə açılan filtr GPS qaydası ilə dərhal sönməsin
+      startDistM: { type: Number, default: null },
     },
     destinationFilterUses: {
       day: { type: String, default: null }, // YYYY-MM-DD (Asia/Baku)

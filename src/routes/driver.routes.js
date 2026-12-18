@@ -22,6 +22,8 @@ const newsService = require('../services/news.service');
 const appVersion = require('../services/appVersion.service');
 const maintenance = require('../services/maintenance.service');
 const realtime = require('../websocket/emitter');
+const liveLocation = require('../services/liveLocation.service');
+const { haversineMeters } = require('../utils/geo');
 const adminFeed = require('../websocket/adminFeed');
 const multer = require('multer');
 
@@ -157,6 +159,10 @@ async function limits() {
     tipsEnabled: st.tipsEnabled !== false,
     destinationFilterEnabled: st.destinationFilterEnabled !== false,
     destinationFilterDailyLimit: Number(st.destinationFilterDailyLimit) || 2,
+    // Tətbiq "Evə gedirəm" izahında göstərir
+    destinationFilterMinProgressPct: Number(st.destinationFilterMinProgressPct) || 20,
+    destinationFilterMaxHours: Number(st.destinationFilterMaxHours) || 3,
+    destinationFilterArriveMeters: Number(st.destinationFilterArriveMeters) || 500,
     // Tətbiq "Niyə onlayn ola bilmirəm?" kartını düyməyə basmadan göstərsin (POST /online ilə eyni qayda)
     minimumDriverBalance: Number(st.minimumDriverBalance) || 0,
     negativeBalanceAllowed: Boolean(st.negativeBalanceAllowed),
@@ -275,19 +281,35 @@ router.put(
       const uses = req.driver.destinationFilterUses || {};
       const used = uses.day === today ? uses.count || 0 : 0;
       if (used >= limit) throw new AppError('DESTINATION_FILTER_LIMIT', `Bu imkandan gündə ${limit} dəfə istifadə etmək olar`, 429);
-      const destinationFilter = { lat: req.body.lat, lng: req.body.lng, address: req.body.address || '', setAt: new Date() };
+      // Sürücünün indiki yeri → hədəfə məsafə (GPS ilə avtomatik sönmə üçün; bax destinationFilter.service)
+      let startDistM = null;
+      try {
+        let pos = null;
+        if (liveLocation.ready()) {
+          const l = await liveLocation.get(req.driver._id);
+          if (l && l.lat != null) pos = { lat: l.lat, lng: l.lng };
+        }
+        const c = req.driver.location && req.driver.location.coordinates;
+        if (!pos && Array.isArray(c) && !(c[0] === 0 && c[1] === 0)) pos = { lat: c[1], lng: c[0] };
+        if (pos) startDistM = Math.round(haversineMeters(pos.lat, pos.lng, req.body.lat, req.body.lng));
+      } catch (_) { /* məsafə bilinmir — GPS qaydası adi kimi işləyir */ }
+      const destinationFilter = { lat: req.body.lat, lng: req.body.lng, address: req.body.address || '', setAt: new Date(), startDistM };
       await Driver.updateOne(
         { _id: req.driver._id },
         { $set: { destinationFilter, destinationFilterUses: { day: today, count: used + 1 } } }
       );
-      ok(res, { destinationFilter, usesLeft: Math.max(0, limit - used - 1) });
+      ok(res, {
+        destinationFilter,
+        usesLeft: Math.max(0, limit - used - 1),
+        expiresAt: new Date(destinationFilter.setAt.getTime() + (Number(st.destinationFilterMaxHours) || 3) * 3600 * 1000),
+      });
     } catch (e) { next(e); }
   }
 );
 
 router.delete('/me/destination', async (req, res, next) => {
   try {
-    await Driver.updateOne({ _id: req.driver._id }, { $set: { destinationFilter: { lat: null, lng: null, address: '', setAt: null } } });
+    await Driver.updateOne({ _id: req.driver._id }, { $set: { destinationFilter: { lat: null, lng: null, address: '', setAt: null, startDistM: null } } });
     ok(res, { destinationFilter: null });
   } catch (e) { next(e); }
 });

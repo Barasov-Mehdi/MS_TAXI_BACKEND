@@ -180,6 +180,10 @@ async function logWhyNoCandidates(pickupLng, pickupLat, nearbyCount, skipped, ex
 function fitsDestinationFilter(driver, dropoff, settings) {
   const f = driver.destinationFilter;
   if (!settings.destinationFilterEnabled || !f || f.lat == null || f.lng == null) return true;
+  // Vaxtı keçmiş filtr (destinationFilterMaxHours) dərhal nəzərə alınmır — planlayıcı onu bir dəqiqə ərzində silir
+  // (services/destinationFilter.service.js). Burada import yoxdur: matching ↔ emitter dövri asılılığı olmasın.
+  const maxH = Number(settings.destinationFilterMaxHours) > 0 ? Number(settings.destinationFilterMaxHours) : 3;
+  if (f.setAt && Date.now() - new Date(f.setAt).getTime() > maxH * 3600 * 1000) return true;
   if (!dropoff || dropoff.lat == null || dropoff.lng == null) return false;
   const [dlng, dlat] = (driver.location && driver.location.coordinates) || [];
   if (dlat == null) return false;
