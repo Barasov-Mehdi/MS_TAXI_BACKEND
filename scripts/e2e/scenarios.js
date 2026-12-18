@@ -47,6 +47,53 @@ const { User, Driver, Customer, Order } = require(path.join(APP, 'src/models'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const now = () => Date.now();
 
+// ---------------------------------------------------------------- Redis: yükü gözləmə + nəticəni saxlama
+let rcli = null;
+async function redis() {
+  if (rcli || !process.env.REDIS_URL) return rcli;
+  const { createClient } = require('redis');
+  const url = process.env.REDIS_URL;
+  rcli = createClient({ url, socket: url.startsWith('rediss://') ? { tls: true, rejectUnauthorized: false } : {} });
+  rcli.on('error', () => {});
+  await rcli.connect();
+  return rcli;
+}
+/**
+ * Yük testi ilə birgə: WAIT_LOAD_RUN_ID verilibsə, yük testinin kademəsi başlayana qədər gözlənilir
+ * (yük testi başlanğıcda BÜTÜN sürücü hesablarını silir — E2E hesabları ondan sonra yaradılmalıdır).
+ */
+async function waitForLoad() {
+  const id = process.env.WAIT_LOAD_RUN_ID;
+  if (!id) return;
+  const c = await redis();
+  if (!c) { console.log('!! REDIS_URL yoxdur — yük gözlənilmədən başlanır'); return; }
+  console.log(`== Yük testinin başlaması gözlənilir (RUN_ID=${id})...`);
+  const until = now() + 30 * 60 * 1000;
+  while (now() < until) {
+    const keys = await c.keys(`lt:${id}:go:*`);
+    if (keys.length) {
+      const startAt = Number(await c.get(keys[0])) || now();
+      const wait = Math.max(0, startAt - now()) + Number(process.env.WAIT_AFTER_LOAD_MS || 90000);
+      console.log(`== Yük başladı. ${Math.round(wait / 1000)} san sonra (bütün telefonlar qoşulsun) ssenarilər başlayır`);
+      await sleep(wait);
+      return;
+    }
+    await sleep(5000);
+  }
+  console.log('!! Yük testi 30 dəqiqədə başlamadı — ssenarilər yüksüz işləyir');
+}
+async function saveResults(summary) {
+  try {
+    const c = await redis();
+    if (!c) return;
+    const doc = JSON.stringify({ kind: 'e2e', api: API, underLoad: process.env.WAIT_LOAD_RUN_ID || null, finishedAt: new Date().toISOString(), ...summary });
+    await c.set('results:e2e:last', doc, { EX: 7 * 24 * 3600 });
+    console.log('== Nəticə Redis-ə yazıldı (results:e2e:last)');
+  } catch (e) {
+    console.log(`!! Nəticə Redis-ə yazılmadı: ${e && e.message}`);
+  }
+}
+
 // ---------------------------------------------------------------- geo
 const R = 6371000;
 const toRad = (d) => (d * Math.PI) / 180;
@@ -261,6 +308,7 @@ const orderStatus = async (id) => ((await Order.findById(id).select('status').le
 (async () => {
   console.log(`== BARAS E2E ssenari testi: ${API}`);
   console.log(`== Konfiqurasiya: MAP_SERVER_URL=${process.env.MAP_SERVER_URL ? 'var' : 'YOX'}, OSRM_URL=${process.env.OSRM_URL ? 'var' : 'YOX'}, REDIS_URL=${process.env.REDIS_URL ? 'var' : 'YOX'}, ROUTE_MAPBOX_FALLBACK=${process.env.ROUTE_MAPBOX_FALLBACK || '(default: açıq)'}`);
+  await waitForLoad();
   await mongoose.connect(URI);
   await cleanup();
   const acc = await makeAccounts();
@@ -573,6 +621,8 @@ const orderStatus = async (id) => ((await Order.findById(id).select('status').le
     console.table(Object.entries(bySec).map(([s, v]) => ({ Bolme: s, Kecdi: v.ok, Kecmedi: v.fail })));
     console.log(`CƏMİ: ${results.length - fails.length}/${results.length} keçdi${fails.length ? ` — KEÇMƏYƏNLƏR: ${fails.map((f) => f.name).join('; ')}` : ''}`);
     console.log(`E2E_JSON ${JSON.stringify({ passed: results.length - fails.length, total: results.length, fails })}`);
+    await saveResults({ passed: results.length - fails.length, total: results.length, results });
+    if (rcli) await rcli.quit().catch(() => {});
     await mongoose.disconnect().catch(() => {});
     process.exit(fails.length ? 1 : 0);
   }

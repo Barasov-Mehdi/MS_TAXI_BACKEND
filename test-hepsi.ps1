@@ -1,13 +1,14 @@
-﻿# BARAS - buyuk yuk testi + senaryo testi (E2E) BIR ARADA, staging uzerinde.
+﻿﻿# BARAS - buyuk yuk testi + senaryo testi (E2E) BIR ARADA, staging uzerinde. (v2)
 #
 #   powershell -ExecutionPolicy Bypass -File test-hepsi.ps1
 #
 # Yaptiklari:
 #   1. Staging'i buyutur (16 x Standard-2X), hepsi "up" olana kadar bekler
-#   2. Yuk testini baslatir: 22 000 surucu + 28 000 musteri, saniyede 25 siparis, 12 dakika (9 yuk makinesi)
-#   3. Yuk basladiginda ("== KADEME" satiri) senaryo testini baslatir (harita, canli takip, 500 m sira, Eve gidiyorum)
-#   4. Ikisi de bitene kadar bekler, loglari test-yuk20.txt ve test-e2e-yuk.txt dosyalarina yazar
-#   5. Sonunda yuk makinelerini durdurur ve staging'i kapatir (web=0)
+#   2. Yuk testini (9 makine) VE senaryo testini ayni anda baslatir. Senaryo testi yukun baslamasini
+#      Redis uzerinden kendisi bekler (yuk testi basta surucu hesaplarini siler).
+#   3. Test makineleri bitene kadar bekler (heroku ps ile, her cagri en fazla 60 san - takilmaz)
+#   4. Sonuclari Redis'ten okur -> test-sonuc.txt (Heroku logu yuk altinda saniyeler icinde doluyor)
+#   5. Sonunda staging'i kapatir (web=0)
 # Onceden ELLE: Atlas'ta staging kumesi M40 ve hazir olmali.
 param(
   [string]$App = "baras-staging-us",
@@ -23,20 +24,28 @@ $ErrorActionPreference = "Continue"
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Warn($m) { Write-Host "!! $m" -ForegroundColor Yellow }
 function DynoOf($text) { if ($text -match 'run\.\d+') { return $Matches[0] } return $null }
-function LogsOf($dyno) { return (heroku logs -n 1500 -a $App --dyno $dyno 2>$null | Out-String) }
+
+# heroku komutu, en fazla $sec saniye (asili kalan CLI cagrisi butun testi durdurmasin)
+function Hk([string[]]$a, [int]$sec = 60) {
+  $j = Start-Job -ScriptBlock { param($x) & heroku @x 2>&1 | Out-String } -ArgumentList (,$a)
+  if (Wait-Job $j -Timeout $sec) { $o = Receive-Job $j } else { Stop-Job $j; $o = ""; Warn "heroku $($a[0]) $sec san-de cavab vermedi (davam)" }
+  Remove-Job $j -Force
+  return [string]$o
+}
 
 if ($App -match "barastaxi") { throw "Production app! Dayandirildi." }
 $start = Get-Date
+$out = Join-Path (Get-Location) "test-sonuc.txt"
 
 try {
   # ---------------------------------------------------------------- 1. Sunucu
   Step "Staging buyudulur: $Dynos x Standard-2X"
-  heroku ps:stop run -a $App *> $null
-  heroku ps:scale "web=$($Dynos):standard-2x" -a $App
+  Hk @("ps:stop", "run", "-a", $App) | Out-Null
+  Hk @("ps:scale", "web=$($Dynos):standard-2x", "-a", $App) 120 | Write-Host
   $ok = $false
   for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep 15
-    $ps = (heroku ps -a $App 2>$null | Out-String)
+    $ps = Hk @("ps", "-a", $App)
     $up = ([regex]::Matches($ps, 'web\.\d+: up')).Count
     Write-Host "   web up: $up / $Dynos"
     if ($up -ge $Dynos) { $ok = $true; break }
@@ -44,73 +53,54 @@ try {
   if (-not $ok) { throw "Dynolar 10 dakikada hazir olmadi" }
   Start-Sleep 30
 
-  # ---------------------------------------------------------------- 2. Yuk testi
+  # ---------------------------------------------------------------- 2. Yuk + senaryo testi
   $R = "big20-" + (Get-Date -Format HHmmss)
-  Step "Yuk testi basladi: $Load, $Rate siparis/san, $Duration san, $Shards makine (RUN_ID=$R)"
-  $envs = "SHARDS=$Shards;SHARD=0;RUN_ID=$R;RATE=$Rate;DURATION=$Duration"
-  $MAIN = DynoOf (heroku run:detached -s standard-2x -e $envs -a $App -- node scripts/loadtest/cloud-run.js $Api $Load 2>&1 | Out-String)
-  if (-not $MAIN) { throw "Yuk testi baslamadi" }
-  Write-Host "   esas yuk makinesi: $MAIN"
-  for ($i = 1; $i -lt $Shards; $i++) {
+  Step "Yuk testi: $Load, $Rate siparis/san, $Duration san, $Shards makine (RUN_ID=$R)"
+  $mine = @()
+  for ($i = 0; $i -lt $Shards; $i++) {
     $e = "SHARDS=$Shards;SHARD=$i;RUN_ID=$R;RATE=$Rate;DURATION=$Duration"
-    $d = DynoOf (heroku run:detached -s standard-2x -e $e -a $App -- node scripts/loadtest/cloud-run.js $Api $Load 2>&1 | Out-String)
+    $d = DynoOf (Hk @("run:detached", "-s", "standard-2x", "-e", $e, "-a", $App, "--", "node", "scripts/loadtest/cloud-run.js", $Api, $Load) 120)
     Write-Host "   yuk makinesi $i : $d"
+    if ($d) { $mine += $d }
+  }
+  if ($mine.Count -eq 0) { throw "Yuk testi baslamadi" }
+
+  Step "Senaryo testi (yukun baslamasini kendisi bekler)"
+  $E2E = DynoOf (Hk @("run:detached", "-s", "standard-2x", "-e", "WAIT_LOAD_RUN_ID=$R", "-a", $App, "--", "node", "scripts/e2e/scenarios.js", $Api) 120)
+  Write-Host "   senaryo makinesi: $E2E"
+  if ($E2E) { $mine += $E2E }
+
+  # ---------------------------------------------------------------- 3. Bitmesini gozle
+  Step "Test makinelerinin bitmesi gozlenilir (~20-25 dakika). Pencereyi kapatmayin."
+  for ($i = 0; $i -lt 100; $i++) {
+    Start-Sleep 30
+    $ps = Hk @("ps", "-a", $App)
+    if (-not $ps) { continue }
+    $left = @($mine | Where-Object { $ps -match [regex]::Escape($_) + ":" })
+    $min = [int]((Get-Date) - $start).TotalMinutes
+    Write-Host "   $min dk | calisan test makinesi: $($left.Count) / $($mine.Count)"
+    if ($left.Count -eq 0) { break }
   }
 
-  # ---------------------------------------------------------------- 3. Yuk baslayinca senaryo testi
-  Step "Yukun baslamasi gozlenilir (hesaplar yaradilir)..."
-  $started = $false
-  for ($i = 0; $i -lt 90; $i++) {
-    Start-Sleep 10
-    $l = LogsOf $MAIN
-    if ($l -match "KADEME") { $started = $true; break }
-    if ($l -match "XETA|XƏTA|Error R1[0-9]|crashed") { Warn "yuk makinesinde xeta gorundu - loga baxin" }
-  }
-  if (-not $started) { throw "Yuk testi 15 dakikada baslamadi" }
-  Write-Host "   yuk basladi. Senaryo testi 60 san sonra (butun telefonlar qosulsun)"
-  Start-Sleep 60
-  Step "Senaryo testi (E2E) basladi"
-  $E2E = DynoOf (heroku run:detached -s standard-2x -a $App -- node scripts/e2e/scenarios.js $Api 2>&1 | Out-String)
-  if (-not $E2E) { Warn "Senaryo testi baslamadi" } else { Write-Host "   senaryo makinesi: $E2E" }
+  # ---------------------------------------------------------------- 4. Sonuclar (Redis)
+  Step "Sonuclar okunur (Redis)"
+  $res = Hk @("run", "--no-tty", "-s", "standard-1x", "-a", $App, "--", "node", "scripts/e2e/results.js") 240
+  $res | Set-Content -Encoding UTF8 $out
+  Write-Host "   kaydedildi: $out"
 
-  # ---------------------------------------------------------------- 4. Bitmesini gozle
-  Step "Ikisinin de bitmesi gozlenilir (~15 dakika). Pencereni baglamayin."
-  $loadDone = $false; $e2eDone = -not $E2E
-  for ($i = 0; $i -lt 180; $i++) {
-    Start-Sleep 15
-    $ll = LogsOf $MAIN
-    if (-not $loadDone -and $ll -match "SUMMARY_JSON") { $loadDone = $true; $ll | Set-Content -Encoding UTF8 test-yuk20.txt; Write-Host "   YUK TESTI BITDI" -ForegroundColor Green }
-    if ($E2E -and -not $e2eDone) {
-      $el = LogsOf $E2E
-      if ($el -match "E2E_JSON") { $e2eDone = $true; $el | Set-Content -Encoding UTF8 test-e2e-yuk.txt; Write-Host "   SENARYO TESTI BITDI" -ForegroundColor Green }
-      else {
-        $last = ($el -split "`n" | Where-Object { $_ -match "✅|❌|===" } | Select-Object -Last 1)
-        if ($last) { Write-Host "   e2e: $($last.Trim())" }
-      }
-    }
-    if (-not $loadDone) {
-      $last2 = ($ll -split "`n" | Where-Object { $_ -match '"t":' } | Select-Object -Last 1)
-      if ($last2 -match '"t":(\d+)') { Write-Host "   yuk: $($Matches[1]) san" }
-    }
-    if ($loadDone -and $e2eDone) { break }
-  }
-  if (-not $loadDone) { Warn "Yuk testi vaxtinda bitmedi"; LogsOf $MAIN | Set-Content -Encoding UTF8 test-yuk20.txt }
-  if ($E2E -and -not $e2eDone) { Warn "Senaryo testi vaxtinda bitmedi"; LogsOf $E2E | Set-Content -Encoding UTF8 test-e2e-yuk.txt }
-
-  # ---------------------------------------------------------------- Qisa netice
   Step "NETICE"
-  $y = Get-Content test-yuk20.txt -Raw -ErrorAction SilentlyContinue
-  if ($y -match "=====\s*(D\S+):\s*(PASS|FAIL|INVALID)") { Write-Host "   Yuk testi: $($Matches[2])" -ForegroundColor $(if ($Matches[2] -eq 'PASS') { 'Green' } else { 'Red' }) }
-  $z = Get-Content test-e2e-yuk.txt -Raw -ErrorAction SilentlyContinue
-  if ($z -match "E2E_JSON \{`"passed`":(\d+),`"total`":(\d+)") { Write-Host "   Senaryo testi: $($Matches[1]) / $($Matches[2]) kecdi" -ForegroundColor $(if ($Matches[1] -eq $Matches[2]) { 'Green' } else { 'Yellow' }) }
-  Write-Host "   Dosyalar: $(Join-Path (Get-Location) 'test-yuk20.txt') ve test-e2e-yuk.txt - bunlari gonderin"
+  if ($res -match "---\s*(D\S+):\s*(PASS|FAIL|INVALID)") { Write-Host "   Yuk testi ($($Matches[1])): $($Matches[2])" -ForegroundColor $(if ($Matches[2] -eq 'PASS') { 'Green' } else { 'Red' }) }
+  else { Warn "Yuk testi sonucu bulunamadi - test-sonuc.txt'ye bakin" }
+  if ($res -match 'E2E_JSON \{"passed":(\d+),"total":(\d+)') { Write-Host "   Senaryo testi: $($Matches[1]) / $($Matches[2]) gecti" -ForegroundColor $(if ($Matches[1] -eq $Matches[2]) { 'Green' } else { 'Yellow' }) }
+  else { Warn "Senaryo testi sonucu bulunamadi - test-sonuc.txt'ye bakin" }
+  Write-Host "   Bu dosyayi gonderin: $out"
 }
 finally {
   # ---------------------------------------------------------------- 5. Kapat
   if (-not $KeepRunning) {
     Step "Staging kapatilir"
-    heroku ps:stop run -a $App *> $null
-    heroku ps:scale web=0 -a $App
+    Hk @("ps:stop", "run", "-a", $App) | Out-Null
+    Hk @("ps:scale", "web=0", "-a", $App) 120 | Write-Host
     Warn "Atlas'ta staging kumesini PAUSE etmeyi unutmayin"
   }
   Write-Host "Toplam sure: $([int]((Get-Date) - $start).TotalMinutes) dakika"

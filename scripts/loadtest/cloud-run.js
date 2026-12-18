@@ -49,6 +49,22 @@ const SHARDS = Math.max(1, Number(process.env.SHARDS || 1));
 const SHARD = Math.min(SHARDS - 1, Math.max(0, Number(process.env.SHARD || 0)));
 const MAIN = SHARD === 0;
 const RUN_ID = process.env.RUN_ID || 'single';
+// Nəticələr Redis-ə də yazılır (7 gün): çox dynolu yükdə Heroku logu (tətbiq üzrə son 1500 sətir) saniyələr içində
+// dolur və nəticə sətirləri itirdi. Oxumaq: heroku run -a <app> -- node scripts/e2e/results.js
+const stageResults = [];
+const mergeTexts = [];
+async function saveResults(table) {
+  if (!MAIN || !process.env.REDIS_URL) return;
+  try {
+    const c = await coord();
+    const doc = JSON.stringify({ kind: 'load', runId: RUN_ID, api: API, finishedAt: new Date().toISOString(), table, stages: stageResults, text: mergeTexts.join('\n') });
+    await c.set('results:load:last', doc, { EX: 7 * 24 * 3600 });
+    await c.set(`results:load:${RUN_ID}`, doc, { EX: 7 * 24 * 3600 });
+    console.log('== Nəticə Redis-ə yazıldı (results:load:last)');
+  } catch (e) {
+    console.log(`!! Nəticə Redis-ə yazılmadı: ${e && e.message}`);
+  }
+}
 const PER_GEN = Number(process.env.PER_GEN || 2000); // bir generator prosesi neçə virtual telefon
 const PER_MACHINE = PER_MACHINE_ENV; // bir maşın (1 GB) üçün təhlükəsiz hədd (ölçülüb: 7 000 keçdi, 8 000-də yük maşını yaddaşı doldu)
 let rc = null;
@@ -229,7 +245,13 @@ function run(cmd, args, env, outFile) {
       }
     }
 
-    await run('node', ['scripts/loadtest/merge.js', label, capFile, ...genFiles], baseEnv);
+    const mergeOut = path.join(resDir, `${label}-merge.txt`);
+    await run('node', ['scripts/loadtest/merge.js', label, capFile, ...genFiles], baseEnv, mergeOut);
+    try {
+      const mt = fs.readFileSync(mergeOut, 'utf8');
+      process.stdout.write(mt);
+      mergeTexts.push(mt);
+    } catch (_) { /* yox */ }
     let res = null;
     try { res = JSON.parse(fs.readFileSync(path.join(resDir, `${label}-summary.json`), 'utf8')); } catch (_) { /* yox */ }
     let verdict = res ? res.verdict : 'FAIL';
@@ -257,6 +279,7 @@ function run(cmd, args, env, outFile) {
       Baglanti: res && res.server ? `${res.server.peakConnections}/${total}` : '-',
       YukMasiniCPU: genCpuMax ? `${genCpuMax}%` : '-',
     });
+    stageResults.push({ label, verdict, genCpuMax, summary: res });
     if (res) console.log(`SUMMARY_JSON ${label} ${JSON.stringify({ verdict: res.verdict, reasons: res.reasons, orders: res.orders, sockets: res.sockets, errors: res.errors, server: res.server })}`);
     if (SHARDS > 1) await (await coord()).set(K(`verdict:${label}`), verdict, { EX: 3 * 3600 });
     if (verdict !== 'PASS' && !KEEP_GOING) { console.log('!! Bu kademe keçmədi — böyük kademələr işə salınmır (KEEP_GOING=1 ilə davam etmək olar).'); break; }
@@ -269,6 +292,7 @@ function run(cmd, args, env, outFile) {
   }
   console.log('\n==== ÜMUMİ NƏTİCƏ ====');
   console.table(table);
+  await saveResults(table);
   if (rc) await rc.quit().catch(() => {});
   if (AUTO) {
     const passed = table.filter((r) => r.Netice === 'PASS');
