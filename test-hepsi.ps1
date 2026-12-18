@@ -1,4 +1,4 @@
-﻿﻿# BARAS - buyuk yuk testi + senaryo testi (E2E) BIR ARADA, staging uzerinde. (v2)
+﻿# BARAS - buyuk yuk testi + senaryo testi (E2E) BIR ARADA, staging uzerinde. (v2)
 #
 #   powershell -ExecutionPolicy Bypass -File test-hepsi.ps1
 #
