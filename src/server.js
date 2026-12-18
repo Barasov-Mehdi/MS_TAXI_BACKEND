@@ -145,6 +145,8 @@ async function start() {
   overload.start();
   // Sürücü / sifariş keşi: Mongo dəyişiklik axını ilə bütün instansiyalarda dərhal yenilənir
   require('./services/hotCache.service').start();
+  // Ayar dəyişəndə (admin) bütün serverlərdə keş dərhal silinir
+  require('./services/settings.service').startWatch();
   startDispatchLoop({ isLeader });
   // Planlaşdırılmış "Yeniliklər" vaxtı çatanda sürücülərə göndərilir
   require('./services/news.service').startScheduler(undefined, { isLeader });
@@ -191,6 +193,7 @@ async function shutdown(signal) {
     require('./services/liveLocation.service').stopCleanup();
     require('./services/map.service').stopHealthMonitor();
     require('./services/hotCache.service').stop();
+    require('./services/settings.service').stopWatch();
     await require('./services/capacity.service').stop();
     overload.stop();
     await require('./utils/instances').stop();

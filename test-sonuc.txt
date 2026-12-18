@@ -1,0 +1,12 @@
+﻿heroku : Running node scripts/e2e/results.js on baras-staging-us... starting, run.9613
+    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.9613:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Running node scripts/e2e/results.js on baras-staging-us... connecting, run.9613Running node scripts/e2e/results.js on b
+aras-staging-us... up, run.9613
+==================== Y├£K TEST─░ ====================
+N╔Ötic╔Ö yoxdur.
+
+==================== SSENAR─░ TEST─░ (E2E) ====================
+N╔Ötic╔Ö yoxdur.
+

@@ -349,7 +349,15 @@ const orderStatus = async (id) => ((await Order.findById(id).select('status').le
     let since = now();
     const toMl = await api('PUT', '/admin/map', A, { provider: 'maplibre' });
     check('Admin: MapLibre seçildi', toMl.ok, toMl.ok ? '' : `${toMl.status} ${toMl.code || ''}`);
-    const stMl = await api('GET', '/app/status');
+    await sleep(1500); // dəyişiklik axını bütün serverlərə çatsın (adətən < 1 san)
+    // Bir neçə dəfə soruşulur: çox dynoda hər sorğu başqa serverə düşə bilər — HAMISI yeni dəyəri qaytarmalıdır
+    let stMl = null;
+    let stale = 0;
+    for (let i = 0; i < 8; i++) {
+      stMl = await api('GET', '/app/status');
+      if (!(stMl.data && stMl.data.map && stMl.data.map.provider === 'maplibre')) stale += 1;
+    }
+    check('Bütün serverlər yeni mənbəni qaytarır (8 sorğu)', stale === 0, `köhnə cavab: ${stale}/8`);
     const map = stMl.data && stMl.data.map;
     check('Tətbiq konfiqi: provider = maplibre', map && map.provider === 'maplibre', JSON.stringify(map && { provider: map.provider }));
     const evC = await waitFor(C1.s, 'map_provider_changed', (p) => p.provider === 'maplibre', 8000, since);

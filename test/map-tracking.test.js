@@ -152,3 +152,53 @@ describe('yenidən qoşulanda son konum (lastLocationPayload)', () => {
     spy.mockRestore();
   });
 });
+
+describe('növbəli sifariş: məsafə CANLI konumla (E2E-də tapılan xəta)', () => {
+  const matching = require('../src/services/matching.service');
+  const live = require('../src/services/liveLocation.service');
+  const { Order } = require('../src/models');
+  afterEach(() => jest.restoreAllMocks());
+  const DEST = { lat: 41.6516, lng: 46.6433 };
+
+  test('Mongo-da köhnə konum (1.2 km), Redis-də təzə (400 m) → 400 m hesablanır', async () => {
+    jest.spyOn(Order, 'findById').mockReturnValue({ lean: async () => ({ status: 'TRIP_STARTED', destination: { coordinates: [DEST.lng, DEST.lat] } }) });
+    jest.spyOn(live, 'ready').mockReturnValue(true);
+    jest.spyOn(live, 'get').mockResolvedValue({ lat: DEST.lat - 400 / 111320, lng: DEST.lng });
+    const driver = { _id: 'd1', currentOrderId: 'o1', location: { coordinates: [DEST.lng, DEST.lat - 1200 / 111320] } };
+    const d = await matching.distanceToCurrentDestination(driver);
+    expect(d).toBeGreaterThan(380);
+    expect(d).toBeLessThan(420);
+  });
+
+  test('Redis yoxdursa Mongo konumu istifadə olunur', async () => {
+    jest.spyOn(Order, 'findById').mockReturnValue({ lean: async () => ({ status: 'TRIP_STARTED', destination: { coordinates: [DEST.lng, DEST.lat] } }) });
+    jest.spyOn(live, 'ready').mockReturnValue(false);
+    const driver = { _id: 'd1', currentOrderId: 'o1', location: { coordinates: [DEST.lng, DEST.lat - 1200 / 111320] } };
+    const d = await matching.distanceToCurrentDestination(driver);
+    expect(d).toBeGreaterThan(1150);
+  });
+});
+
+describe('ayar keşi bütün serverlərdə silinir (dəyişiklik axını)', () => {
+  const settings = require('../src/services/settings.service');
+  const { SystemSetting } = require('../src/models');
+  afterEach(() => { settings.stopWatch(); jest.restoreAllMocks(); });
+
+  test('SystemSetting dəyişəndə keş silinir, axın qırılanda yenidən açılır', async () => {
+    const EventEmitter = require('events');
+    const streams = [];
+    jest.spyOn(SystemSetting, 'watch').mockImplementation(() => { const s = new EventEmitter(); s.close = jest.fn(); streams.push(s); return s; });
+    const find = jest.spyOn(SystemSetting, 'find').mockReturnValue({ lean: async () => [{ key: 'mapProvider', value: 'mapbox' }] });
+    settings.startWatch();
+    expect((await settings.getSettings()).mapProvider).toBe('mapbox');
+    find.mockReturnValue({ lean: async () => [{ key: 'mapProvider', value: 'maplibre' }] });
+    expect((await settings.getSettings()).mapProvider).toBe('mapbox'); // keşdən
+    streams[0].emit('change', {});
+    expect((await settings.getSettings()).mapProvider).toBe('maplibre'); // dərhal
+    jest.useFakeTimers();
+    streams[0].emit('error', new Error('x'));
+    jest.advanceTimersByTime(5100);
+    jest.useRealTimers();
+    expect(streams.length).toBe(2);
+  });
+});

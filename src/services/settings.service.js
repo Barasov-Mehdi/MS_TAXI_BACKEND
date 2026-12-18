@@ -157,6 +157,50 @@ function invalidateSettingsCache() {
   cache = null;
 }
 
+/**
+ * Bütün serverlərdə ayar keşinin dərhal silinməsi (Mongo dəyişiklik axını).
+ * AUDIT (Dekabr 2026, E2E testi, 16 dyno): keş hər prosesdə 5 san yaşayır və yalnız dəyişikliyi edən prosesdə
+ * silinirdi. Admin xəritə mənbəyini dəyişəndən dərhal sonra digər serverə düşən /app/status köhnə mənbəni
+ * qaytarırdı → tətbiq socket ilə yeni mənbəyə keçib, status sorğusu ilə köhnəyə qayıda bilirdi.
+ * Axın qırılsa 5 san sonra yenidən açılır; işləməsə köhnə davranış (≤ 5 san gecikmə) qalır.
+ */
+let watchStream = null;
+let watchRetry = null;
+let watchStopped = true;
+function openWatch() {
+  if (watchStopped || typeof SystemSetting.watch !== 'function') return;
+  try {
+    watchStream = SystemSetting.watch([], {});
+    watchStream.on('change', () => invalidateSettingsCache());
+    const restart = () => {
+      if (watchStopped) return;
+      try { if (watchStream) { watchStream.removeAllListeners(); watchStream.on('error', () => {}); watchStream.close(); } } catch (_) { /* bağlıdır */ }
+      watchStream = null;
+      invalidateSettingsCache();
+      if (!watchRetry) {
+        watchRetry = setTimeout(() => { watchRetry = null; openWatch(); }, 5000);
+        if (watchRetry.unref) watchRetry.unref();
+      }
+    };
+    watchStream.on('error', restart);
+    watchStream.on('close', restart);
+  } catch (_) {
+    watchStream = null;
+  }
+}
+function startWatch() {
+  if (process.env.SETTINGS_WATCH === 'off' || !watchStopped) return;
+  watchStopped = false;
+  openWatch();
+}
+function stopWatch() {
+  watchStopped = true;
+  if (watchRetry) clearTimeout(watchRetry);
+  watchRetry = null;
+  try { if (watchStream) { watchStream.removeAllListeners(); watchStream.on('error', () => {}); watchStream.close(); } } catch (_) { /* bağlıdır */ }
+  watchStream = null;
+}
+
 async function setSetting(key, value) {
   await SystemSetting.findOneAndUpdate({ key }, { value }, { upsert: true });
   invalidateSettingsCache();
@@ -196,4 +240,4 @@ async function seedDefaults() {
   invalidateSettingsCache();
 }
 
-module.exports = { getSettings, setSetting, invalidateSettingsCache, seedDefaults, DEFAULTS };
+module.exports = { getSettings, setSetting, invalidateSettingsCache, seedDefaults, DEFAULTS, startWatch, stopWatch };

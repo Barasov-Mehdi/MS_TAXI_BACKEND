@@ -74,11 +74,29 @@ function driverCanTakeNewOrder(driver, settings, now = new Date(), { requireFres
   return { ok: true, requiresNearDestination: true };
 }
 
+/**
+ * Sürücünün ƏN TƏZƏ yeri: Redis (canlı) → Mongo.
+ * AUDIT (Dekabr 2026, E2E testi): növbəli sifarişin qəbulunda sürücü Mongo-dan oxunurdu, Mongo-ya isə konum
+ * partiyalarla (onlarla saniyə gecikmə ilə) yazılır. Təklif canlı konumla (≤ 500 m) gəlir, qəbulda isə köhnə konum
+ * (məs. 1.2 km) yoxlanırdı → NOT_NEAR_DESTINATION: növbəli sifariş praktik olaraq qəbul edilə bilmirdi.
+ */
+async function freshCoords(driver) {
+  if (live.ready()) {
+    try {
+      const l = await live.get(driver._id);
+      if (l && l.lat != null && l.lng != null) return [l.lng, l.lat];
+    } catch (_) { /* Mongo-dan */ }
+  }
+  return driver.location && driver.location.coordinates;
+}
+
 async function distanceToCurrentDestination(driver) {
   if (!driver.currentOrderId) return null;
   const current = await Order.findById(driver.currentOrderId).lean();
   if (!current || current.status !== OrderStatus.TRIP_STARTED) return null;
-  const [dlng, dlat] = driver.location.coordinates;
+  const coords = await freshCoords(driver);
+  if (!Array.isArray(coords)) return null;
+  const [dlng, dlat] = coords;
   const [olng, olat] = current.destination.coordinates;
   return haversineMeters(dlat, dlng, olat, olng);
 }
