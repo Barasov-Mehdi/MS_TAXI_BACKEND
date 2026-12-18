@@ -93,6 +93,7 @@ console.log(`Yük: ${drivers} sürücü + ${customers} sərnişin = ${drivers + 
 console.log(`Sifariş: yaradıldı ${created}, tamamlandı ${completed} (${out.orders.completionPct}%), ləğv ${cancelled}, yaratma xətası ${createFail}`);
 console.log(`Gecikmə p50/p95/p99 (ms): sifariş yarat ${L('POST /customers/orders')} | qəbul ${L('POST /drivers/orders/:id/accept')} | konum ${L('ws location ack')} | server ${L('GET /health (event loop)')}`);
 console.log(`Soket xətası: ${sockErr}, qopma: ${counters.disconnects || 0}, bütün xətalar: ${totalErrors}`);
+console.log(`Sürücülər: onlayn oldu ${counters.wentOnline || 0} / ${drivers}, onlayn xətası ${counters.onlineFail || 0}, server tərəfindən offline edildi ${counters.sweptOffline || 0}`);
 if (cap) {
   console.log(`Server: pik bağlantı ${cap.peakConnections}, proses ${cap.processes}, CPU orta/maks ${cap.avgCpuPct}% / ${cap.maxCpuPct}%, event loop p95 maks ${cap.maxLoopP95Ms} ms, RAM ${cap.maxRssMb} MB, Mongo bağlantı ${cap.maxMongoConn}`);
   Object.entries(cap.redisPeak || {}).forEach(([p, r]) => console.log(`Redis (${p}): ${r.mb} MB, ${r.ops} əməliyyat/san, ${r.clients} bağlantı`));

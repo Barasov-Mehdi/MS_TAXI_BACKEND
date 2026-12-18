@@ -76,7 +76,7 @@ const lat = {}; // ad -> { n, arr }
 const errs = {};
 const counters = {
   custSawDriverLocation: 0, custSawStatus: 0, quotes: 0, quoteFail: 0, ordersCreated: 0, offers: 0, accepted: 0,
-  rejected: 0, ignored: 0, cancelledByCustomer: 0, completed: 0, orderCreateFail: 0, noCustomer: 0, sockErr: 0, disconnects: 0,
+  rejected: 0, ignored: 0, wentOnline: 0, onlineFail: 0, sweptOffline: 0, cancelledByCustomer: 0, completed: 0, orderCreateFail: 0, noCustomer: 0, sockErr: 0, disconnects: 0,
 };
 let window = { reqs: 0, errors: 0, completed: 0, created: 0 };
 const rec = (name, ms) => {
@@ -147,7 +147,14 @@ class SimDriver {
     this.s.on('connect_error', (e) => { counters.sockErr++; err('ws connect', String((e && (e.description && e.description.message) || e.message) || 'x').slice(0, 60)); });
     this.s.on('disconnect', () => { if (!stopping) counters.disconnects++; });
     this.s.on('new_order', (p) => this.onOffer(p));
-    this.s.on('connect', () => this.sendLocation());
+    // Real tətbiq kimi: qoşulur → konum göndərir → "Onlayn" olur. Əvvəl sürücülər yalnız prep.js ilə bazada onlayn
+    // edilirdi; uzun ramp zamanı hələ qoşulmamış sürücüləri server (konumu köhnəlib) offline edirdi və onlar testin
+    // sonuna qədər sifariş almırdı — yük testi əslində ~yüzlərlə sürücü ilə gedirdi.
+    this.s.on('connect', () => { this.sendLocation(); this.goOnline(); });
+    this.s.on('driver_offline', () => {
+      counters.sweptOffline++;
+      if (!stopping) setTimeout(() => { this.sendLocation(); this.goOnline(); }, 3000 + Math.random() * 4000);
+    });
     (async () => {
       while (!stopping) {
         await sleep((this.busy ? 8000 : 15000) * (0.8 + Math.random() * 0.4));
@@ -156,6 +163,15 @@ class SimDriver {
       }
     })();
     this.syncLoop();
+  }
+  async goOnline() {
+    if (this.onlineBusy || stopping) return;
+    this.onlineBusy = true;
+    try {
+      await sleep(500 + Math.random() * 1000); // konum serverə çatsın
+      const r = await api('POST /drivers/online', 'POST', '/drivers/online', this.token, {}, this.base);
+      if (r.ok) counters.wentOnline++; else counters.onlineFail++;
+    } finally { this.onlineBusy = false; }
   }
   async syncLoop() {
     let lastMe = 0;

@@ -1,48 +1,51 @@
-﻿heroku : Running node scripts/e2e/results.js on baras-staging-us... starting, run.8669
-    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.8669:String) [], RemoteException
+﻿heroku : Running node scripts/e2e/results.js on baras-staging-us... starting, run.5221
+    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.5221:String) [], RemoteException
     + FullyQualifiedErrorId : NativeCommandError
  
-Running node scripts/e2e/results.js on baras-staging-us... connecting, run.8669Running node scripts/e2e/results.js on b
-aras-staging-us... up, run.8669
+Running node scripts/e2e/results.js on baras-staging-us... connecting, run.5221Running node scripts/e2e/results.js on baras-staging-us... up, run.5221
 ==================== Y├£K TEST─░ ====================
-RUN_ID: big20-181635 | bitdi: 2026-12-18T14:38:24.436Z
+RUN_ID: big20-185508 | bitdi: 2026-12-18T15:16:54.978Z
 
 ===== D22000-C28000: FAIL =====
 Y├╝k: 22000 s├╝r├╝c├╝ + 28000 s╔Örni┼ƒin = 50000 eyni vaxtl─▒, 25/san sifari┼ƒ, 720s, 25 generator
-Sifari┼ƒ: yarad─▒ld─▒ 18004, tamamland─▒ 9429 (54.6%), l╔Ö─ƒv 749, yaratma x╔Ötas─▒ 1
-Gecikm╔Ö p50/p95/p99 (ms): sifari┼ƒ yarat 187 / 486 / 846 | q╔Öbul 205 / 537 / 1129 | konum 169 / 699 / 906 | server 5 / 39 / 92
-Soket x╔Ötas─▒: 0, qopma: 7, b├╝t├╝n x╔Ötalar: 213
-Server: pik ba─ƒlant─▒ 52088, proses 16, CPU orta/maks 56% / 124.2%, event loop p95 maks 1136.7 ms, RAM 15605 MB, Mongo ba─ƒlant─▒ 647
-Redis (main+socket+live): 69 MB, 52425 ╔Öm╔Öliyyat/san, 59 ba─ƒlant─▒
-S╔Öb╔Öb: tamamlanma 55% (< 90%)
+Sifari┼ƒ: yarad─▒ld─▒ 18005, tamamland─▒ 15005 (86.4%), l╔Ö─ƒv 646, yaratma x╔Ötas─▒ 1
+Gecikm╔Ö p50/p95/p99 (ms): sifari┼ƒ yarat 186 / 466 / 908 | q╔Öbul 204 / 485 / 1121 | konum 166 / 670 / 876 | server 5 / 37 / 102
+Soket x╔Ötas─▒: 30, qopma: 0, b├╝t├╝n x╔Ötalar: 917
+Server: pik ba─ƒlant─▒ 52090, proses 16, CPU orta/maks 57% / 127.8%, event loop p95 maks 1638.9 ms, RAM 14655 MB, Mongo ba─ƒlant─▒ 643
+Redis (main+socket+live): 75.4 MB, 44923 ╔Öm╔Öliyyat/san, 59 ba─ƒlant─▒
+Dispatch: c╔Öhd 43289, t╔Öklif 15764, s├╝r├╝c├╝s├╝z 24858, vaxt─▒ bit╔Ön 989, yar─▒┼ƒ 712 | axtar─▒┼ƒda maks 1609 sifari┼ƒ, tick maks 49069 ms, bir d├╢vrd╔Ö maks 120
+Dispatch orta ms (c╔Öhd ba┼ƒ─▒na): total 904, load 9, find 1918, claim 15, update 19, notify 5 | maks 4971 ms
+S├╝r├╝c├╝ atlanma s╔Öb╔Öbl╔Öri: BUSY_NOT_NEAR_DESTINATION 708159, OUT_OF_RADIUS 40777, STALE_LOCATION 141, DESTINATION_FILTER 16, NO_NEARBY 4
+Axtar─▒┼ƒda olan sifari┼ƒl╔Ör (5 san-d╔Ön bir): 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 241 413 498 566 640 795 929 998 1067 1155 1326 1425 1454 1512 1566 1584 1534 1549 1542 1609 1533 1205
+S╔Öb╔Öb: tamamlanma 86% (< 90%)
 Tam x├╝las╔Ö: /app/scripts/loadtest/results/D22000-C28000-summary.json
 
 --- D22000-C28000: FAIL (y├╝k ma┼ƒ─▒n─▒ CPU maks 22%)
-   ws location ack: p50 169 / p95 699 / p99 906 ms (n=1126122)
-   GET /health (event loop): p50 5 / p95 39 / p99 92 ms (n=18781)
-   ws nearby_drivers cavab─▒: p50 20 / p95 435 / p99 958 ms (n=354604)
-   GET /drivers/me: p50 131 / p95 396 / p99 558 ms (n=139160)
-   POST /customers/orders/quote: p50 218 / p95 770 / p99 1016 ms (n=18005)
-   GET /drivers/offers/current: p50 118 / p95 380 / p99 532 ms (n=276473)
-   POST /customers/orders: p50 187 / p95 486 / p99 846 ms (n=18005)
-   GET /customers/orders/active: p50 136 / p95 411 / p99 605 ms (n=18004)
-   sifari┼ƒ ΓåÆ s├╝r├╝c├╝y╔Ö t╔Öklif: p50 77535 / p95 174178 / p99 177968 ms (n=582)
-   POST /drivers/orders/:id/accept: p50 205 / p95 537 / p99 1129 ms (n=9819)
-   sifari┼ƒ ΓåÆ q╔Öbul: p50 99825 / p95 176108 / p99 176108 ms (n=406)
-   POST /drivers/orders/:id/arrive: p50 180 / p95 469 / p99 972 ms (n=9756)
-   POST /drivers/orders/:id/start: p50 182 / p95 489 / p99 852 ms (n=9714)
-   POST /drivers/orders/:id/reject: p50 1834 / p95 7532 / p99 15002 ms (n=2009)
-   POST /drivers/orders/:id/complete: p50 379 / p95 915 / p99 1843 ms (n=9429)
-   sifari┼ƒ ΓåÆ tamamland─▒ (s): p50 125 / p95 204 / p99 204 ms (n=393)
-   POST /customers/orders/:id/cancel: p50 222 / p95 719 / p99 1469 ms (n=898)
-SUMMARY_JSON D22000-C28000 {"verdict":"FAIL","reasons":["tamamlanma 55% (< 90%)"],"orders":{"created":18004,"completed":9429,"cancelled":749,"createFail":1,"completionPct":54.6},"sockets":{"errors":0,"disconnects":7},"errors":{"POST /drivers/orders/:id/arrive:INVALID_STATE_TRANSITION":16,"POST /drivers/orders/:id/start:INVALID_STATE_TRANSITION":27,"POST /customers/orders/:id/cancel:TRIP_IN_PROGRESS":148,"POST /drivers/orders/:id/accept:OFFER_EXPIRED":2,"POST /drivers/orders/:id/accept:ORDER_NOT_AVAILABLE":12,"ws location:TIMEOUT":3,"POST /customers/orders/:id/cancel:ORDER_STATE_CHANGED":1,"POST /drivers/orders/:id/reject:TIMEOUT":2,"POST /drivers/orders/:id/accept:DRIVER_NOT_ELIGIBLE":1,"POST /customers/orders:503":1},"server":{"samples":233,"failedSamples":0,"peakConnections":52088,"processes":16,"avgCpuPct":56,"maxCpuPct":124.2,"maxLoopP95Ms":1136.7,"maxRssMb":15605,"maxMongoConn":647,"redisPeak":{"main+socket+live":{"mb":69,"ops":52425,"clients":59}}}}
-C╞ÅDV╞ÅL [{"Kademe":"D22000-C28000","Netice":"FAIL","EyniVaxtli":50000,"Sifaris":"9429/18004","SifarisP95ms":486,"ServerCPU":"56%/124.2%","LoopP95ms":1136.7,"Baglanti":"52088/50000","YukMasiniCPU":"22%"}]
+   GET /health (event loop): p50 5 / p95 37 / p99 102 ms (n=18780)
+   GET /drivers/me: p50 123 / p95 373 / p99 554 ms (n=139167)
+   GET /drivers/offers/current: p50 110 / p95 363 / p99 517 ms (n=276522)
+   POST /customers/orders/quote: p50 212 / p95 737 / p99 946 ms (n=18006)
+   ws location ack: p50 166 / p95 670 / p99 876 ms (n=1134538)
+   ws nearby_drivers cavab─▒: p50 16 / p95 403 / p99 926 ms (n=354701)
+   POST /customers/orders: p50 186 / p95 466 / p99 908 ms (n=18006)
+   GET /customers/orders/active: p50 132 / p95 392 / p99 625 ms (n=18005)
+   POST /drivers/orders/:id/accept: p50 204 / p95 485 / p99 1121 ms (n=15573)
+   POST /drivers/orders/:id/arrive: p50 175 / p95 446 / p99 1044 ms (n=15494)
+   POST /drivers/orders/:id/start: p50 180 / p95 459 / p99 1039 ms (n=15416)
+   sifari┼ƒ ΓåÆ s├╝r├╝c├╝y╔Ö t╔Öklif: p50 41340 / p95 167875 / p99 179495 ms (n=858)
+   sifari┼ƒ ΓåÆ q╔Öbul: p50 49446 / p95 174244 / p99 176938 ms (n=610)
+   POST /customers/orders/:id/cancel: p50 184 / p95 646 / p99 2423 ms (n=891)
+   POST /drivers/orders/:id/reject: p50 1709 / p95 7366 / p99 12774 ms (n=3067)
+   POST /drivers/orders/:id/complete: p50 351 / p95 882 / p99 1549 ms (n=15005)
+   sifari┼ƒ ΓåÆ tamamland─▒ (s): p50 75 / p95 195 / p99 202 ms (n=589)
+SUMMARY_JSON D22000-C28000 {"verdict":"FAIL","reasons":["tamamlanma 86% (< 90%)"],"orders":{"created":18005,"completed":15005,"cancelled":646,"createFail":1,"completionPct":86.4},"sockets":{"errors":30,"disconnects":0},"errors":{"GET /drivers/me:TIMEOUT":174,"GET /drivers/offers/current:TIMEOUT":356,"ws connect:timeout":30,"POST /customers/orders/:id/cancel:TRIP_IN_PROGRESS":243,"POST /customers/orders/:id/cancel:ORDER_STATE_CHANGED":2,"POST /drivers/orders/:id/start:INVALID_STATE_TRANSITION":38,"POST /drivers/orders/:id/arrive:INVALID_STATE_TRANSITION":43,"POST /drivers/orders/:id/accept:ORDER_NOT_AVAILABLE":22,"POST /customers/orders/quote:503":3,"POST /customers/orders:ACTIVE_ORDER_EXISTS":1,"POST /drivers/orders/:id/accept:OFFER_EXPIRED":2,"POST /drivers/orders/:id/arrive:503":2,"POST /drivers/orders/:id/accept:503":1},"server":{"samples":232,"failedSamples":1,"peakConnections":52090,"processes":16,"avgCpuPct":57,"maxCpuPct":127.8,"maxLoopP95Ms":1638.9,"maxRssMb":14655,"maxMongoConn":643,"redisPeak":{"main+socket+live":{"mb":75.4,"ops":44923,"clients":59}},"dispatch":{"advances":43289,"offered":15764,"noDriver":24858,"expired":989,"lostRace":712,"avgMs":{"total":904,"load":9,"find":1918,"claim":15,"update":19,"notify":5},"maxMs":4971,"tickMaxMs":49069,"dueMax":120,"searchingMax":1609,"topSkip":[["BUSY_NOT_NEAR_DESTINATION",708159],["OUT_OF_RADIUS",40777],["STALE_LOCATION",141],["DESTINATION_FILTER",16],["NO_NEARBY",4]],"searchingTimeline":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,0,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,46,75,91,137,184,241,267,281,289,338,374,413,373,392,432,478,486,498,497,475,524,555,563,566,575,607,616,662,642,640,687,737,780,796,795,795,848,871,903,904,896,929,946,986,998,1005,1026,998,1010,1051,1047,1046,1068,1067,1065,1090,1120,1128,1146,1155,1193,1212,1232,1246,1268,1326,1353,1307,1314,1341,1391,1425,1427,1414,1448,1476,1466,1454,1472,1515,1538,1537,1535,1512,1527,1563,1583,1567,1554,1566,1562,1568,1564,1554,1575,1584,1552,1542,1567,1556,1557,1534,1542,1566,1565,1564,1563,1549,1570,1563,1562,1580,1558,1542,1567,1577,1593,1593,1590,1609,1608,1593,1572,1582,1563,1533,1561,1531,1517,1464,1332,1205,1084,979]}}}
+C╞ÅDV╞ÅL [{"Kademe":"D22000-C28000","Netice":"FAIL","EyniVaxtli":50000,"Sifaris":"15005/18005","SifarisP95ms":466,"ServerCPU":"57%/127.8%","LoopP95ms":1638.9,"Baglanti":"52090/50000","YukMasiniCPU":"22%"}]
 
 ==================== SSENAR─░ TEST─░ (E2E) ====================
-Bitdi: 2026-12-18T14:22:14.423Z | y├╝k alt─▒nda: b╔Öli (big20-181635)
+Bitdi: 2026-12-18T15:00:51.668Z | y├╝k alt─▒nda: b╔Öli (big20-185508)
 
 === 0. Sa─ƒlaml─▒q v╔Ö ayarlar ===
-  OK  Server /health ΓÇö 200, 29 ms
+  OK  Server /health ΓÇö 200, 27 ms
   OK  B├╝t├╝n test soketl╔Öri qo┼ƒuldu
   OK  N├╢vb╔Ö m╔Ösaf╔Ösi = 500 m (miqrasiya t╔Ötbiq olunub) ΓÇö indi: 500
   OK  "Ev╔Ö gedir╔Öm" yeni ayarlar─▒ m├╢vcuddur ΓÇö maxHours=3, arriveM=500
@@ -52,54 +55,55 @@ Bitdi: 2026-12-18T14:22:14.423Z | y├╝k alt─▒nda: b╔Öli (big20-181635)
   OK  Admin: MapLibre se├ºildi
   OK  B├╝t├╝n serverl╔Ör yeni m╔Önb╔Öni qaytar─▒r (8 sor─ƒu) ΓÇö k├╢hn╔Ö cavab: 0/8
   OK  T╔Ötbiq konfiqi: provider = maplibre ΓÇö {"provider":"maplibre"}
-  OK  M├╝┼ƒt╔Öri t╔Ötbiqin╔Ö soket bildiri┼ƒi (map_provider_changed) ΓÇö 122 ms
-  OK  S├╝r├╝c├╝ t╔Ötbiqin╔Ö soket bildiri┼ƒi (map_provider_changed) ΓÇö 124 ms
-  OK  Stil (day) a├º─▒l─▒r ΓÇö 200, 33 qat, 22 ms
+  OK  M├╝┼ƒt╔Öri t╔Ötbiqin╔Ö soket bildiri┼ƒi (map_provider_changed) ΓÇö 128 ms
+  OK  S├╝r├╝c├╝ t╔Ötbiqin╔Ö soket bildiri┼ƒi (map_provider_changed) ΓÇö 129 ms
+  OK  Stil (day) a├º─▒l─▒r ΓÇö 200, 33 qat, 18 ms
   OK  ┼₧riftl╔Ör (day) ΓÇö 200, 75579 bayt
   OK  Vektor karo ├╝nvan─▒ tap─▒ld─▒
-  OK  Karo Zaqatala z12 ΓÇö 200, 23911 bayt, 13 ms
-  OK  Karo Zaqatala z14 ΓÇö 200, 32294 bayt, 11 ms
-  XX  Karo Zaqatala z16 ΓÇö 204, 0 bayt, 13 ms
-  OK  Karo Bak─▒ z14 ΓÇö 200, 141273 bayt, 4 ms
+  OK  Stil maxzoom bildirir (yax─▒n zoomda x╔Örit╔Ö bo┼ƒ qalm─▒r) ΓÇö maxzoom=14
+  OK  Karo Zaqatala z12 ΓÇö 200, 23911 bayt, 4 ms
+  OK  Karo Zaqatala z14 ΓÇö 200, 32294 bayt, 3 ms
+  OK  Karo Zaqatala (yax─▒n zoom) z14 ΓÇö 200, 32294 bayt, 3 ms
+  OK  Karo Bak─▒ z14 ΓÇö 200, 141273 bayt, 5 ms
   OK  Stil (night) a├º─▒l─▒r ΓÇö 200, 33 qat, 3 ms
   OK  ┼₧riftl╔Ör (night) ΓÇö 200, 75579 bayt
   OK  Admin: Mapbox se├ºildi ΓåÆ konfiq provider = mapbox, stil yoxdur
   OK  Mapbox-a ke├ºid bildiri┼ƒi t╔Ötbiql╔Ör╔Ö ├ºatd─▒
-  OK  Mar┼ƒrut hesabland─▒ ΓÇö 200 , 181 ms
+  OK  Mar┼ƒrut hesabland─▒ ΓÇö 200 , 72 ms
   OK  M╔Önb╔Ö: ├╢z OSRM serverimiz ΓÇö source=osrm
   OK  Yol ├╝zr╔Ö m╔Ösaf╔Ö m╔Öntiqlidir (d├╝z x╔Ötd╔Ön 1.0ΓÇô3.0 d╔Öf╔Ö) ΓÇö yol 2416 m / d├╝z 2010 m
   OK  Mar┼ƒrut x╔Ötti yollarla gedir (├ºoxlu n├╢qt╔Ö) ΓÇö 99 n├╢qt╔Ö
   OK  Koordinat format─▒ [lng, lat]
   OK  ETA (m├╝dd╔Öt) var ΓÇö 338 san
   OK  Naviqasiya d├╢nm╔Ö add─▒mlar─▒ ΓÇö 12 add─▒m
-  OK  Eyni mar┼ƒrut t╔Ökrar: ke┼ƒd╔Ön (s├╝r╔Ötli) ΓÇö 19 ms (ilk: 181 ms)
+  OK  Eyni mar┼ƒrut t╔Ökrar: ke┼ƒd╔Ön (s├╝r╔Ötli) ΓÇö 75 ms (ilk: 72 ms)
   OK  S╔Öhv koordinat ΓåÆ 400 (server ├º├╢km├╝r) ΓÇö 400
 
 === B. Sifari┼ƒ v╔Ö canl─▒ izl╔Öm╔Ö ===
-  OK  M├╝┼ƒt╔Öri sifari┼ƒ yaratd─▒ ΓÇö 65 ms
-  OK  ╞Ån yax─▒n s├╝r├╝c├╝y╔Ö (D1) t╔Öklif g╔Öldi ΓÇö 83 ms
+  OK  M├╝┼ƒt╔Öri sifari┼ƒ yaratd─▒ ΓÇö 55 ms
+  OK  ╞Ån yax─▒n s├╝r├╝c├╝y╔Ö (D1) t╔Öklif g╔Öldi ΓÇö 69 ms
   OK  D1 q╔Öbul etdi
-  OK  M├╝┼ƒt╔Öriy╔Ö status bildiri┼ƒi ΓÇö DRIVER_ON_THE_WAY, 75 ms
-  OK  M├╝┼ƒt╔Öri s├╝r├╝c├╝n├╝n h╔Ör╔Ök╔Ötini real vaxtda al─▒r ΓÇö 6 konum
+  OK  M├╝┼ƒt╔Öriy╔Ö status bildiri┼ƒi ΓÇö DRIVER_ON_THE_WAY, 49 ms
+  OK  M├╝┼ƒt╔Öri s├╝r├╝c├╝n├╝n h╔Ör╔Ök╔Ötini real vaxtda al─▒r ΓÇö 8 konum
   OK  Konumda heading, speed, accuracy, status, timestamp var ΓÇö {"heading":0,"speed":12,"accuracy":6,"status":"DRIVER_ON_THE_WAY"}
-  OK  S├╝r├╝c├╝ ΓåÆ m├╝┼ƒt╔Öri gecikm╔Ösi p95 < 1500 ms ΓÇö p50 6 ms, p95 840 ms
+  OK  S├╝r├╝c├╝ ΓåÆ m├╝┼ƒt╔Öri gecikm╔Ösi p95 < 1500 ms ΓÇö p50 7 ms, p95 9 ms
   OK  K├╢hn╔Ö (gecikmi┼ƒ) GPS ├╢l├ºm╔Ösi m├╝┼ƒt╔Öriy╔Ö getmir
   OK  GPS s─▒├ºray─▒┼ƒ─▒ (5 km / 2 san) s├╝z├╝l├╝r
   OK  S─▒├ºray─▒┼ƒdan sonra normal konum yen╔Ö g╔Ölir
-  OK  Yenid╔Ön qo┼ƒulanda son konum d╔Örhal g╔Ölir ΓÇö 8 ms (snapshot)
+  OK  Yenid╔Ön qo┼ƒulanda son konum d╔Örhal g╔Ölir ΓÇö 9 ms (snapshot)
   OK  S├╝r├╝c├╝ "├çatd─▒m"
   OK  S╔Öf╔Ör ba┼ƒlad─▒
 
 === C. N├╢vb╔Öli sifari┼ƒ ΓÇö t╔Öyinata 500 m qalanda ===
   OK  Yeni sifari┼ƒ (t╔Öyinat─▒n yan─▒nda)
   OK  T╔Öyinata 1.2 km qalanda m╔Ö┼ƒ─ƒul s├╝r├╝c├╝y╔Ö t╔Öklif G╞ÅLM─░R
-  OK  S├╝r├╝c├╝y╔Ö "n├╢vb╔Ö p╔Önc╔Ör╔Ösi a├º─▒ld─▒" bildiri┼ƒi ΓÇö 499 m
-  OK  500 m-d╔Ön yax─▒nda n├╢vb╔Öli t╔Öklif G╞ÅL─░R ΓÇö 5196 ms
+  OK  S├╝r├╝c├╝y╔Ö "n├╢vb╔Ö p╔Önc╔Ör╔Ösi a├º─▒ld─▒" bildiri┼ƒi ΓÇö 400 m
+  OK  500 m-d╔Ön yax─▒nda n├╢vb╔Öli t╔Öklif G╞ÅL─░R ΓÇö 8648 ms
   OK  D1 n├╢vb╔Öli sifari┼ƒi q╔Öbul etdi
   OK  Sifari┼ƒ statusu QUEUED ΓÇö QUEUED
   OK  S├╝r├╝c├╝n├╝n n├╢vb╔Ösind╔Ö 1 sifari┼ƒ
   OK  Birinci s╔Öf╔Ör bitdi
-  OK  N├╢vb╔Öli sifari┼ƒ avtomatik ba┼ƒlad─▒ ΓåÆ m├╝┼ƒt╔Öriy╔Ö bildiri┼ƒ ΓÇö 99 ms
+  OK  N├╢vb╔Öli sifari┼ƒ avtomatik ba┼ƒlad─▒ ΓåÆ m├╝┼ƒt╔Öriy╔Ö bildiri┼ƒ ΓÇö 80 ms
   OK  N├╢vb╔Öli sifari┼ƒin statusu: s├╝r├╝c├╝ m├╝┼ƒt╔Öriy╔Ö gedir ΓÇö DRIVER_HEADING_TO_CUSTOMER
   OK  S├╝r├╝c├╝n├╝n cari sifari┼ƒi = n├╢vb╔Öli sifari┼ƒ
   OK  Bo┼ƒ s├╝r├╝c├╝ (D2) m╔Ö┼ƒ─ƒul s├╝r├╝c├╝d╔Ön (D1) ╔Övv╔Öl se├ºilir
@@ -110,11 +114,11 @@ Bitdi: 2026-12-18T14:22:14.423Z | y├╝k alt─▒nda: b╔Öli (big20-181635)
   OK  T╔Ötbiq izah ├╝├º├╝n ayarlar─▒ al─▒r (faiz, saat, metr) ΓÇö 20% / 3 saat / 500 m
   OK  Evd╔Ön UZAQLA┼₧DIRAN sifari┼ƒ g╔Ölmir
   OK  Ev╔Ö YAXINLA┼₧DIRAN sifari┼ƒ g╔Ölir
-  OK  Sifari┼ƒsiz ev╔Ö ├ºatanda avtomatik s├╢nd├╝ (ARRIVED) ΓÇö 36 san
+  OK  Sifari┼ƒsiz ev╔Ö ├ºatanda avtomatik s├╢nd├╝ (ARRIVED) ΓÇö 41 san
   OK  ─░kinci d╔Öf╔Ö aktivl╔Ö┼ƒdi (g├╝nd╔Ölik limit say─▒r) ΓÇö qalan: 0
   OK  Vaxt limiti bit╔Önd╔Ö avtomatik s├╢nd├╝ (EXPIRED) ΓÇö 60 san
   OK  G├╝nd╔Ölik limit (2) dolanda 3-c├╝ d╔Öf╔Ö r╔Ödd olunur ΓÇö 429 DESTINATION_FILTER_LIMIT
 
-C╞ÅM─░: 63/64 ke├ºdi
-E2E_JSON {"passed":63,"total":64,"fails":[{"section":"A. X╔Örit╔Ö (MapLibre / Mapbox / OSRM)","name":"Karo Zaqatala z16","ok":false,"detail":"204, 0 bayt, 13 ms"}]}
+C╞ÅM─░: 65/65 ke├ºdi
+E2E_JSON {"passed":65,"total":65,"fails":[]}
 

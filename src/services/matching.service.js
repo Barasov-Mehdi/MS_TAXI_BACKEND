@@ -103,6 +103,32 @@ async function distanceToCurrentDestination(driver) {
 }
 
 
+/**
+ * Bir neçə məşğul sürücünün cari təyinatına qalan məsafəsi — BİR Mongo sorğusu ilə (sürücü başına ayrıca yox).
+ * Sürücü koordinatı: nearby-dən gələn sənəd (canlı yolda Redis koordinatı artıq üzərinə yazılıb).
+ * Səfər başlamayıbsa (TRIP_STARTED deyil) dəyər null olur. Xəta olsa boş Map → ardıcıl köhnə yola düşülür.
+ */
+async function busyDistancesToDestination(drivers) {
+  const out = new Map();
+  if (!drivers.length) return out;
+  try {
+    const orders = await Order.find({ _id: { $in: drivers.map((d) => d.currentOrderId) } })
+      .select('status destination').lean();
+    const byId = new Map(orders.map((o) => [String(o._id), o]));
+    drivers.forEach((d) => {
+      const o = byId.get(String(d.currentOrderId));
+      const c = d.location && d.location.coordinates;
+      if (!o || o.status !== OrderStatus.TRIP_STARTED || !Array.isArray(c) || !o.destination) {
+        out.set(String(d._id), null);
+        return;
+      }
+      const [olng, olat] = o.destination.coordinates;
+      out.set(String(d._id), haversineMeters(c[1], c[0], olat, olng));
+    });
+  } catch (_) { out.clear(); }
+  return out;
+}
+
 /** Yol vaxtı ilə yenidən sıralanan ən yaxın boş sürücü sayı (bir matris sorğusu). */
 const ETA_CANDIDATES = () => Math.min(Math.max(Number(process.env.ETA_CANDIDATES) || 6, 2), 20);
 /** Götürmə nöqtəsinə yol vaxtı bundan çox olan sürücü siyahının sonuna keçir (0 → söndürülüb). */
@@ -271,6 +297,7 @@ async function nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, no
   const nowMs = now.getTime();
   const staleMs = (settings.driverLocationStaleSeconds || 45) * 1000;
   const exclude = new Set((excludeIds || []).map(String));
+  let fallback = null;
   // Əvvəl ən yaxın 150, hamısı məşğul/kilidli olsa genişləndirilir
   for (const count of [150, 1000]) {
     // eslint-disable-next-line no-await-in-loop
@@ -295,12 +322,20 @@ async function nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, no
         const order = new Map(fresh.map((id, i) => [id, i]));
         docs.forEach((d) => live.overlay(d, liveMap.get(String(d._id))));
         docs.sort((a, b) => order.get(String(a._id)) - order.get(String(b._id)));
-        return docs.slice(0, 50);
+        // Boş sürücülər (50-yə qədər) + növbə üçün ən yaxın məşğullar (20-yə qədər), məsafəyə görə.
+        // Əvvəl sadəcə ən yaxın 50 götürülürdü: sıx nöqtədə (hava limanı, mərkəz) onların çoxu məşğul olanda
+        // bir az uzaqdakı boş sürücülər heç baxılmırdı və sifariş "sürücü yoxdur" deyə gözləyirdi.
+        const free = docs.filter((d) => !d.currentOrderId).slice(0, 50);
+        const busy = docs.filter((d) => d.currentOrderId).slice(0, 20);
+        const top = free.concat(busy).sort((a, b) => order.get(String(a._id)) - order.get(String(b._id)));
+        // Ən yaxınlar arasında boş sürücü yoxdursa və radiusda başqa sürücü də varsa axtarış genişləndirilir
+        if (free.length || hits.length < count) return top;
+        if (!fallback) fallback = top;
       }
     }
     if (hits.length < count) break; // radiusda başqa sürücü yoxdur
   }
-  return [];
+  return fallback || [];
 }
 
 async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false, requiredEquipment = [], dropoff = null, requirePin = false, childMode = false } = {}) {
@@ -324,6 +359,9 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
 
   const candidates = [];
   const skipped = [];
+  // Məşğul sürücülərin təyinata məsafəsi PARALEL hesablanır (əvvəl hər biri üçün ardıcıl Mongo sorğusu idi:
+  // yük testində sürücü axtarışının ~2 san çəkməsinin əsas səbəbi). Yalnız növbə şərti yoxlanan sürücülər üçün.
+  const toDestMap = await busyDistancesToDestination(nearby.filter((d) => d.currentOrderId));
   for (const driver of nearby) {
     const gate = driverCanTakeNewOrder(driver, settings, now, { requireFreshFix: true, relaxed });
     if (!gate.ok) {
@@ -358,7 +396,7 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
 
     let hasActive = Boolean(driver.currentOrderId);
     if (gate.requiresNearDestination) {
-      const toDest = await distanceToCurrentDestination(driver);
+      const toDest = toDestMap.has(String(driver._id)) ? toDestMap.get(String(driver._id)) : await distanceToCurrentDestination(driver);
       if (toDest == null || toDest > settings.orderQueueActivationDistance) {
         skipped.push({ driverId: String(driver._id), reason: 'BUSY_NOT_NEAR_DESTINATION', toDestM: toDest == null ? null : Math.round(toDest) });
         continue;

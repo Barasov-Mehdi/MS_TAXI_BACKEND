@@ -84,6 +84,7 @@ jest.mock('../src/models', () => ({
   Customer: { updateOne: () => mockQuery({}) },
   Order: {
     findById: () => mockQuery(null),
+    find: () => mockQuery([]),
     updateOne: (filter, update) => { mockOrderUpdates.push({ filter, update }); return mockQuery({ modifiedCount: 1 }); },
   },
 }));
@@ -184,6 +185,19 @@ describe('dispatch namizədləri Redis-dən', () => {
     const list = await matching.findEligibleDrivers(BAKU.lng, BAKU.lat, {});
     expect(list.map((c) => String(c.driver._id))).toEqual(['close', 'far']);
     expect(list[0].driver.location.coordinates[1]).toBeCloseTo(BAKU.lat + 0.003, 6);
+  });
+
+  test('ən yaxın 60 sürücü məşğuldursa bir az uzaqdakı BOŞ sürücü yenə tapılır', async () => {
+    const matching = require('../src/services/matching.service');
+    for (let i = 0; i < 60; i++) {
+      addDriver(`b${i}`, { walletBalanceMinor: 1000, currentOrderId: `o${i}` });
+      // eslint-disable-next-line no-await-in-loop
+      await send(`b${i}`, BAKU.lat + 0.0001 * (i + 1), BAKU.lng, { currentOrderId: `o${i}` });
+    }
+    addDriver('free', { walletBalanceMinor: 1000, radiusMeters: 3000 });
+    await send('free', BAKU.lat + 0.008, BAKU.lng);
+    const list = await matching.findEligibleDrivers(BAKU.lng, BAKU.lat, {});
+    expect(list.map((c) => String(c.driver._id))).toEqual(['free']);
   });
 
   test('istisna edilən sürücü (artıq təklif alıb) seçilmir', async () => {
