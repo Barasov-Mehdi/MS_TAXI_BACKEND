@@ -129,7 +129,11 @@ function run(cmd, args, env, outFile) {
   const rateFor = (d, c) => (process.env.RATE ? Number(process.env.RATE) : Math.max(0.5, Math.round(((d + c) / 4000) * 10) / 10));
   const plan = STEPS.map(({ d, c }) => ({ d, c, rate: rateFor(d, c) }));
   // Generator sayı (aşağıdakı dövrlə EYNİ düstur): hesab ehtiyatı generator sayına görə hesablanır
-  const gensFor = (s) => Number(process.env.GENS) || Math.max(SHARDS, Math.ceil((s.d + s.c) / (SHARDS > 1 ? PER_GEN : 2500)));
+  // Paylanmış testdə əsas maşın (SHARD 0) YÜK YARATMIR — yalnız koordinasiya, server ölçümü və nəticələrin
+  // birləşdirilməsi. AUDIT (Dekabr 2026, 50 000 tətbiq): əsas maşın həm ~5 500 virtual telefon, həm də 25 generatorun
+  // nəticəsini birləşdirirdi → yaddaş doldu, maşın nəticəni yazmadan öldü (yük testinin nəticəsi itdi).
+  const LOAD_MACHINES = SHARDS > 1 ? SHARDS - 1 : 1;
+  const gensFor = (s) => Number(process.env.GENS) || Math.max(LOAD_MACHINES, Math.ceil((s.d + s.c) / (SHARDS > 1 ? PER_GEN : 2500)));
   const needD = Math.max(1000, ...plan.map((s) => s.d));
   // Hər generator (load.js) öz payında: açıq müştəri + ceil(öz sifariş sürəti × 283) + 50 hesab tələb edir.
   // AUDIT (Dekabr 2026): əvvəl ehtiyat sabit +1000 idi; 23 generatorda 23 × 50 = 1150 > 1000 olduğu üçün
@@ -167,8 +171,13 @@ function run(cmd, args, env, outFile) {
     const gens = gensFor(st);
     // Bu maşının generatorları: qlobal indeks % SHARDS === SHARD
     const mine = [];
-    for (let g = 0; g < gens; g++) if (g % SHARDS === SHARD) mine.push(g);
-    const perMachine = Math.ceil(total / SHARDS);
+    if (SHARDS > 1) {
+      // Generatorlar yalnız SHARD 1..N-1 maşınlarında
+      if (!MAIN) for (let g = 0; g < gens; g++) if (g % LOAD_MACHINES === SHARD - 1) mine.push(g);
+    } else {
+      for (let g = 0; g < gens; g++) mine.push(g);
+    }
+    const perMachine = Math.ceil(total / LOAD_MACHINES);
     if (perMachine > PER_MACHINE) {
       console.log(`!! ${total} tətbiq ${SHARDS} maşına çoxdur (maşın başına ${perMachine} > ${PER_MACHINE}). SHARDS-ı artırın; test dayandırıldı.`);
       break;

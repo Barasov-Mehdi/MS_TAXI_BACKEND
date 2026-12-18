@@ -4,7 +4,7 @@
 #
 # Yaptiklari:
 #   1. Staging'i buyutur (16 x Standard-2X), hepsi "up" olana kadar bekler
-#   2. Yuk testini (9 makine) VE senaryo testini ayni anda baslatir. Senaryo testi yukun baslamasini
+#   2. Yuk testini (1 koordinator + 9 yuk makinesi) VE senaryo testini ayni anda baslatir. Senaryo testi yukun baslamasini
 #      Redis uzerinden kendisi bekler (yuk testi basta surucu hesaplarini siler).
 #   3. Test makineleri bitene kadar bekler (heroku ps ile, her cagri en fazla 60 san - takilmaz)
 #   4. Sonuclari Redis'ten okur -> test-sonuc.txt (Heroku logu yuk altinda saniyeler icinde doluyor)
@@ -16,7 +16,7 @@ param(
   [int]$Dynos = 16,
   [int]$Rate = 25,
   [string]$Load = "22000:28000",
-  [int]$Shards = 9,
+  [int]$Shards = 10,   # 1 koordinator + 9 yuk makinesi
   [int]$Duration = 720,
   [switch]$KeepRunning
 )
@@ -76,10 +76,12 @@ try {
     Start-Sleep 30
     $ps = Hk @("ps", "-a", $App)
     if (-not $ps) { continue }
-    $left = @($mine | Where-Object { $ps -match [regex]::Escape($_) + ":" })
+    # heroku ps bicimi: "run.2136 (Standard-2X): up ..." - ad ve bosluk/parantez/iki nokta ile eslesir
+    $left = @($mine | Where-Object { $ps -match ([regex]::Escape($_) + '[\s(:]') })
     $min = [int]((Get-Date) - $start).TotalMinutes
     Write-Host "   $min dk | calisan test makinesi: $($left.Count) / $($mine.Count)"
-    if ($left.Count -eq 0) { break }
+    if ($left.Count -eq 0 -and $min -ge 12) { break }
+    if ($left.Count -eq 0) { Write-Host "   (12 dakikadan once bitmis gorunuyor - tekrar kontrol edilir)" }
   }
 
   # ---------------------------------------------------------------- 4. Sonuclar (Redis)
