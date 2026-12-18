@@ -75,6 +75,7 @@ function sample() {
     rssMb: Math.round(process.memoryUsage().rss / 1048576),
     sockets,
     overload: require('../utils/overload').stats(),
+    dispatch: require('../utils/dispatchStats').take(),
   };
   return last;
 }
@@ -259,9 +260,28 @@ async function overview() {
   }
   if (!advice.length) advice.push('Hər şey normal həddədir. Böyütməyə ehtiyac yoxdur.');
 
+  // Dispatch: bütün proseslərin son nümunəsi (hər nümunə ~SAMPLE_MS dövrünü əhatə edir)
+  const dispatch = procs.reduce((a, p) => {
+    const d = p.dispatch;
+    if (!d) return a;
+    a.advances += d.advances; a.offered += d.offered; a.noDriver += d.noDriver; a.expired += d.expired; a.lostRace += d.lostRace;
+    Object.entries(d.ms || {}).forEach(([k, v]) => { a.ms[k] = (a.ms[k] || 0) + v; });
+    a.maxMs = Math.max(a.maxMs, d.maxMs || 0);
+    a.tickMaxMs = Math.max(a.tickMaxMs, d.tickMaxMs || 0);
+    a.dueMax = Math.max(a.dueMax, d.dueMax || 0);
+    Object.entries(d.skip || {}).forEach(([k, v]) => { a.skip[k] = (a.skip[k] || 0) + v; });
+    return a;
+  }, { advances: 0, offered: 0, noDriver: 0, expired: 0, lostRace: 0, ms: {}, maxMs: 0, tickMaxMs: 0, dueMax: 0, skip: {} });
+  let searching = null;
+  try {
+    searching = await mongoose.model('Order').countDocuments({ status: 'SEARCHING_DRIVER' }).maxTimeMS(2000);
+  } catch (_) { searching = null; }
+  dispatch.searching = searching;
+
   return {
     at: new Date(),
     level,
+    dispatch,
     loadPct: Math.round(load * 100),
     perProcess: PER_PROCESS,
     capacity,

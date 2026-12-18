@@ -4,6 +4,7 @@ const { effectiveDriverRadius } = require('../utils/driverRadius');
 const { haversineMeters } = require('../utils/geo');
 const { OrderStatus } = require('../utils/orderStatus');
 const live = require('./liveLocation.service');
+const dstats = require('../utils/dispatchStats');
 const etaService = require('./eta.service');
 
 function calculateScore(d, settings) {
@@ -402,6 +403,11 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
     }
   }
 
+  // Yük testi / kapasite ekranı üçün: namizəd niyə atlandı (sayğac, ucuz)
+  if (!candidates.length) {
+    if (!nearby.length) dstats.skip('NO_NEARBY');
+    skipped.forEach((x) => dstats.skip(x.reason));
+  }
   // Diaqnostika yalnız ehtiyat (relaxed) axtarış da boş qalanda: hər iki mərhələdə log yazılmasın
   if (!candidates.length && relaxed) {
     await logWhyNoCandidates(pickupLng, pickupLat, nearby.length, skipped, excludeIds);

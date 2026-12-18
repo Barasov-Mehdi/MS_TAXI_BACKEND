@@ -43,6 +43,7 @@ async function login() {
           mongoConn: d.mongo && d.mongo.connections ? d.mongo.connections.current : null,
           redis: (Array.isArray(d.redis) ? d.redis : []).map((x) => ({ p: x.purposes.join('+'), mb: x.usedMemoryMb, ops: x.opsPerSec, clients: x.clients })),
           level: d.level,
+          dispatch: d.dispatch || null,
         });
       }
     } catch (_) {
@@ -70,6 +71,24 @@ async function login() {
       });
       return acc;
     }, {}) : {},
+    dispatch: (() => {
+      const ds = ok.map((s) => s.dispatch).filter(Boolean);
+      if (!ds.length) return null;
+      const sum = { advances: 0, offered: 0, noDriver: 0, expired: 0, lostRace: 0, ms: {}, skip: {} };
+      let maxMs = 0; let tickMaxMs = 0; let dueMax = 0; let searchingMax = 0;
+      ds.forEach((d) => {
+        ['advances', 'offered', 'noDriver', 'expired', 'lostRace'].forEach((k) => { sum[k] += d[k] || 0; });
+        Object.entries(d.ms || {}).forEach(([k, v]) => { sum.ms[k] = (sum.ms[k] || 0) + v; });
+        Object.entries(d.skip || {}).forEach(([k, v]) => { sum.skip[k] = (sum.skip[k] || 0) + v; });
+        maxMs = Math.max(maxMs, d.maxMs || 0); tickMaxMs = Math.max(tickMaxMs, d.tickMaxMs || 0);
+        dueMax = Math.max(dueMax, d.dueMax || 0); searchingMax = Math.max(searchingMax, d.searching || 0);
+      });
+      const avgMs = {};
+      Object.entries(sum.ms).forEach(([k, v]) => { avgMs[k] = sum.advances ? Math.round(v / sum.advances) : 0; });
+      const topSkip = Object.entries(sum.skip).sort((a, b) => b[1] - a[1]).slice(0, 6);
+      const searchingTimeline = ds.map((d) => d.searching);
+      return { ...sum, ms: undefined, skip: undefined, avgMs, maxMs, tickMaxMs, dueMax, searchingMax, topSkip, searchingTimeline };
+    })(),
     timeline: samples,
   }));
 })().catch((e) => { console.error(e); process.exit(1); });

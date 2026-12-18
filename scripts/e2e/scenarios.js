@@ -384,13 +384,18 @@ const orderStatus = async (id) => ((await Order.findById(id).select('status').le
         // Vektor karolar: Zaqatala (z12, z14, z16) və Bakı (z14)
         const src = Object.values(style.sources || {}).find((s) => s.type === 'vector');
         let tmpl = src && src.tiles && src.tiles[0];
+        let maxz = src && src.maxzoom;
         if (!tmpl && src && src.url) {
           const tj = await getRaw(src.url);
-          try { tmpl = JSON.parse(tj.buf.toString('utf8')).tiles[0]; } catch (_) { /* */ }
+          try { const j = JSON.parse(tj.buf.toString('utf8')); tmpl = j.tiles[0]; if (maxz == null) maxz = j.maxzoom; } catch (_) { /* */ }
         }
         check('Vektor karo ünvanı tapıldı', !!tmpl, tmpl ? '' : 'stil-də vektor mənbə yoxdur');
+        // Karolar z14-ə qədər hazırlanır; z15+ xəritə z14 karosunu böyüdür (overzoom). Stil maxzoom-u bunu
+        // bildirməlidir, yoxsa yaxın zoomda xəritə boş qalar. Serverin z16-ya 204 qaytarması normaldır.
+        check('Stil maxzoom bildirir (yaxın zoomda xəritə boş qalmır)', maxz != null && maxz <= 14, `maxzoom=${maxz}`);
+        const dataZ = Math.min(16, maxz != null ? maxz : 14);
         if (tmpl) {
-          for (const [lbl, p, z] of [['Zaqatala', ZQ, 12], ['Zaqatala', ZQ, 14], ['Zaqatala', ZQ, 16], ['Bakı', BAKU, 14]]) {
+          for (const [lbl, p, z] of [['Zaqatala', ZQ, 12], ['Zaqatala', ZQ, 14], ['Zaqatala (yaxın zoom)', ZQ, dataZ], ['Bakı', BAKU, 14]]) {
             const t = tileOf(p, z);
             const r2 = await getRaw(tmpl.replace('{z}', t.z).replace('{x}', t.x).replace('{y}', t.y));
             check(`Karo ${lbl} z${z}`, r2.ok && r2.size > 500, `${r2.status}, ${r2.size} bayt, ${r2.ms} ms`);

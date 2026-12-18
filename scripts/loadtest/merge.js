@@ -96,6 +96,13 @@ console.log(`Soket xətası: ${sockErr}, qopma: ${counters.disconnects || 0}, b�
 if (cap) {
   console.log(`Server: pik bağlantı ${cap.peakConnections}, proses ${cap.processes}, CPU orta/maks ${cap.avgCpuPct}% / ${cap.maxCpuPct}%, event loop p95 maks ${cap.maxLoopP95Ms} ms, RAM ${cap.maxRssMb} MB, Mongo bağlantı ${cap.maxMongoConn}`);
   Object.entries(cap.redisPeak || {}).forEach(([p, r]) => console.log(`Redis (${p}): ${r.mb} MB, ${r.ops} əməliyyat/san, ${r.clients} bağlantı`));
+  const d = cap.dispatch;
+  if (d) {
+    console.log(`Dispatch: cəhd ${d.advances}, təklif ${d.offered}, sürücüsüz ${d.noDriver}, vaxtı bitən ${d.expired}, yarış ${d.lostRace} | axtarışda maks ${d.searchingMax} sifariş, tick maks ${d.tickMaxMs} ms, bir dövrdə maks ${d.dueMax}`);
+    console.log(`Dispatch orta ms (cəhd başına): ${Object.entries(d.avgMs || {}).map(([k, v]) => `${k} ${v}`).join(', ')} | maks ${d.maxMs} ms`);
+    if (d.topSkip && d.topSkip.length) console.log(`Sürücü atlanma səbəbləri: ${d.topSkip.map(([k, v]) => `${k} ${v}`).join(', ')}`);
+    if (d.searchingTimeline) console.log(`Axtarışda olan sifarişlər (5 san-dən bir): ${d.searchingTimeline.filter((_, i) => i % 6 === 0).join(' ')}`);
+  }
 }
 if (reasons.length) console.log(`Səbəb: ${reasons.join('; ')}`);
 console.log(`Tam xülasə: ${path.join(dir, `${label}-summary.json`)}`);

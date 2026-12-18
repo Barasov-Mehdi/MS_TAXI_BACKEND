@@ -24,6 +24,7 @@ const realtime = require('../websocket/emitter');
 const pushService = require('./push.service');
 const { haversineMeters } = require('../utils/geo');
 const live = require('./liveLocation.service');
+const dstats = require('../utils/dispatchStats');
 
 const DEFAULT_OFFER_SECONDS = 20;
 const DEFAULT_DISPATCH_TIMEOUT_SECONDS = 180;
@@ -184,7 +185,26 @@ async function getPendingOfferForDriver(driver) {
  * @param {boolean} [opts.onlyIfDue]      true olduqda yalnız vaxtı çatmış sifariş irəli keçir (worker üçün)
  * @param {string|ObjectId} [opts.expectDriverId]  yalnız cari təklif bu sürücüdədirsə irəli keçir (rədd üçün)
  */
-async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expectDriverId = null } = {}) {
+async function advanceOffer(orderId, opts = {}) {
+  const t0 = Date.now();
+  const st = dstats.get();
+  try {
+    const r = await advanceOfferInner(orderId, opts, t0);
+    if (r && r.expired) st.expired += 1;
+    else if (r && r.advanced) { if (r.driverId) st.offered += 1; else st.noDriver += 1; }
+    else if (r && r.lostRace) st.lostRace += 1;
+    return r;
+  } finally {
+    const ms = Date.now() - t0;
+    st.advances += 1;
+    st.ms.total += ms;
+    if (ms > st.maxMs) st.maxMs = ms;
+  }
+}
+
+async function advanceOfferInner(orderId, { reason = 'START', onlyIfDue = false, expectDriverId = null } = {}, t0 = Date.now()) {
+  let tm = t0;
+  const lap = (stage) => { const n = Date.now(); dstats.add(stage, n - tm); tm = n; };
   const order = await Order.findById(orderId).lean();
   if (!order || order.status !== OrderStatus.SEARCHING_DRIVER) return { advanced: false };
 
@@ -200,6 +220,7 @@ async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expe
   if (deadline <= now) return expireOrder(order._id);
 
   // Növbəti sürücünü seçib atomik kilidləyirik. Ləğvə çox az qalıbsa, təklif göndərmirik.
+  lap('load');
   let next = null;
   let offerExpiresAt = null;
   if (deadline - now >= MIN_OFFER_MS) {
@@ -233,12 +254,14 @@ async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expe
     }
     for (const pass of passes) {
       const candidates = await matchingService.findEligibleDrivers(plng, plat, pass);
+      lap('find');
       for (const candidate of candidates) {
         if (await claimDriverForOffer(candidate.driver._id, order._id, offerExpiresAt, now)) {
           next = candidate;
           break;
         }
       }
+      lap('claim');
       if (next) break;
     }
   }
@@ -280,9 +303,10 @@ async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expe
     update,
     { new: true }
   );
+  lap('update');
   if (!claimed) {
     if (next) await releaseDriverLock(next.driver._id, order._id);
-    return { advanced: false };
+    return { advanced: false, lostRace: true };
   }
 
   const previousDriverId = order.currentOfferDriverId;
@@ -305,6 +329,7 @@ async function advanceOffer(orderId, { reason = 'START', onlyIfDue = false, expe
     pushService.sendOffer(next.driver._id, offerPayload).catch((e) => logError('push sendOffer failed', e));
   }
 
+  lap('notify');
   return { advanced: true, order: claimed, driverId: next ? next.driver._id : null };
 }
 
@@ -420,7 +445,19 @@ async function claimDueOrder(orderId, now) {
  * false → köhnə rejim (yalnız lider instansiya işlədir).
  */
 const RESCUE_MS = Number(process.env.DISPATCH_RESCUE_MS || 5000);
-async function processDueOrders({ batchSize = 100, claim = false, partitions = null } = {}) {
+async function processDueOrders(opts = {}) {
+  const t0 = Date.now();
+  try {
+    return await processDueOrdersInner(opts);
+  } finally {
+    const st = dstats.get();
+    const ms = Date.now() - t0;
+    st.ticks += 1;
+    if (ms > st.tickMaxMs) st.tickMaxMs = ms;
+  }
+}
+
+async function processDueOrdersInner({ batchSize = 100, claim = false, partitions = null } = {}) {
   const now = new Date();
   const base = {
     status: OrderStatus.SEARCHING_DRIVER,
@@ -455,6 +492,7 @@ async function processDueOrders({ batchSize = 100, claim = false, partitions = n
     }
   }
 
+  { const st = dstats.get(); if (due.length > st.dueMax) st.dueMax = due.length; }
   let processed = 0;
   for (let i = 0; i < due.length; i += PROCESS_CONCURRENCY) {
     const chunk = due.slice(i, i + PROCESS_CONCURRENCY);
