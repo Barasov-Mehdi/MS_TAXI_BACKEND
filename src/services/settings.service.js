@@ -5,7 +5,9 @@ const DEFAULTS = {
   // Sürücünün seçə biləcəyi ən kiçik radius (m). Çox kiçik radius sifarişləri qaçırır (sərnişin gözləyir).
   minDriverRadius: 1500,
   maxDriverRadius: 5000,
-  orderQueueActivationDistance: 100,
+  // Məşğul sürücüyə növbəli sifariş: cari səfərin təyinatına bu qədər (m) qalanda. 100 m-də (≈10 san) praktik işləmirdi
+  // (təklif çatana qədər səfər bitirdi); 500 m ≈ son 1–2 dəqiqə (Dekabr 2026).
+  orderQueueActivationDistance: 500,
   maxQueuedOrders: 1,
   driverLocationStaleSeconds: 45,
   maxLocationAccuracyMeters: 80,
@@ -167,6 +169,8 @@ async function seedDefaults() {
   }
   // Köhnə default (25 san) bazada qalıbsa, 20 saniyəyə keçir. Admin əl ilə başqa dəyər qoyubsa toxunulmur.
   await SystemSetting.updateOne({ key: 'driverOfferSeconds', value: 25 }, { $set: { value: 20 } });
+  // Köhnə default növbə məsafəsi (100 m) bazada qalıbsa, 500 m-ə keçir. Admin başqa dəyər qoyubsa toxunulmur.
+  await SystemSetting.updateOne({ key: 'orderQueueActivationDistance', value: 100 }, { $set: { value: 500 } });
 
   // Bir dəfəlik miqrasiya: yeni komissiya siyasəti (reytinq ≤ 3 → 15%, > 3 → 10%).
   // Bayraq qoyulur ki, sonradan admin dəyərləri dəyişsə, restartda təkrar yazılmasın.
