@@ -177,6 +177,49 @@ async function routeMetrics(points) {
   return value;
 }
 
+/* ------------------------------------------------ ünvan axtarışında yol məsafəsi */
+/**
+ * Bir başlanğıcdan bir neçə ünvana YOL məsafəsi (OSRM /table, bir sorğu). Müştəri tətbiqi ünvan axtarışında
+ * nəticələrin yanında real yol km-ni göstərir. Əvvəl bunu birbaşa Mapbox Matrix API ilə (pullu, hər axtarışda
+ * 24-ə qədər element) edirdi — istifadəçi artanda pulsuz limit tez bitirdi. Mapbox ehtiyat yolu YOXDUR:
+ * OSRM cavab verməsə tətbiq düz xətt məsafəsini "≈" ilə göstərir.
+ *
+ * @param {{lat:number,lng:number}} origin
+ * @param {Array<{lat:number,lng:number}>} points 1–24
+ * @returns {Promise<Array<{distanceM:number,durationMin:number}|null>|null>} null — server əlçatan deyil
+ */
+const DIST_TTL_MS = 10 * 60 * 1000;
+const DIST_MAX = 5000;
+const distCache = new Map();
+const distKey = (o, p) => `${Number(o.lat).toFixed(4)},${Number(o.lng).toFixed(4)}>${r5(p.lat)},${r5(p.lng)}`;
+
+async function roadDistances(origin, points) {
+  if (!origin || !Array.isArray(points) || !points.length || points.length > 24) return null;
+  const out = points.map((p) => {
+    const hit = distCache.get(distKey(origin, p));
+    return hit && Date.now() - hit.at < DIST_TTL_MS ? hit.value : undefined;
+  });
+  const missing = out.map((v, i) => (v === undefined ? i : -1)).filter((i) => i >= 0);
+  if (!missing.length) return out;
+  if (!osrmUrl() || !osrmAvailable()) return null;
+  const coords = [origin, ...missing.map((i) => points[i])].map((p) => `${Number(p.lng).toFixed(6)},${Number(p.lat).toFixed(6)}`).join(';');
+  const dest = missing.map((_, k) => k + 1).join(';');
+  const { status, json } = await getJson(`${osrmUrl()}/table/v1/driving/${coords}?sources=0&destinations=${dest}&annotations=distance,duration`);
+  if (status !== 200 || !json || json.code !== 'Ok') return null;
+  const dist = (json.distances && json.distances[0]) || [];
+  const dur = (json.durations && json.durations[0]) || [];
+  missing.forEach((i, k) => {
+    const d = dist[k];
+    const value = typeof d === 'number'
+      ? { distanceM: Math.round(d), durationMin: typeof dur[k] === 'number' ? Math.round((dur[k] / 60) * durationFactor() * 10) / 10 : null }
+      : null;
+    out[i] = value;
+    if (distCache.size >= DIST_MAX) distCache.delete(distCache.keys().next().value);
+    distCache.set(distKey(origin, points[i]), { value, at: Date.now() });
+  });
+  return out;
+}
+
 /* ------------------------------------------------ tətbiqlər üçün tam marşrut */
 /**
  * Tətbiqlərin marşrutu (xəttin çəkilməsi, naviqasiya addımları). Cavab Mapbox Directions formatındadır
@@ -269,6 +312,7 @@ async function computeDirections(points, { steps, heading, curb, key }) {
 function clearCache() {
   cache.clear();
   dirCache.clear();
+  distCache.clear();
   inflight.clear();
   breaker.fails = 0;
   breaker.openUntil = 0;
@@ -280,4 +324,4 @@ function _resetBudget() {
   memCount = 0;
 }
 
-module.exports = { routeMetrics, directions, enabled, clearCache, getStats, _resetBudget };
+module.exports = { routeMetrics, roadDistances, directions, enabled, clearCache, getStats, _resetBudget };

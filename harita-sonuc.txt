@@ -1,1 +1,113 @@
-﻿BARAS xarita serveri testi - 2026-12-19 13:45 - rejim mix
+﻿BARAS xarita serveri testi - 2026-12-19 14:01 - rejim mix
+heroku : Running node scripts/loadtest/maptest.js on baras-staging-us... starting, run.4531
+    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.4531:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Running node scripts/loadtest/maptest.js on baras-staging-us... connecting, run.4531Running node scripts/loadtest/mapte
+st.js on baras-staging-us... up, run.4531
+
+===== X╞ÅR─░T╞Å SERVER─░ TEST─░: 1 x eco | rejim mix | pill╔Ö 40 san =====
+OK     25/san ΓåÆ g├╢nd╔Örildi 25/san | x╔Öta 0% | p50 5 / p95 7 / p99 10 ms | 1.02 MB/san | tile p95 7, metricRoute p95 7, navRoute p95 8, table p95 7
+OK     50/san ΓåÆ g├╢nd╔Örildi 50/san | x╔Öta 0% | p50 4 / p95 6 / p99 9 ms | 1.93 MB/san | tile p95 6, metricRoute p95 5, navRoute p95 7, table p95 7
+OK    100/san ΓåÆ g├╢nd╔Örildi 100/san | x╔Öta 0% | p50 4 / p95 7 / p99 10 ms | 3.78 MB/san | navRoute p95 8, tile p95 6, metricRoute p95 5, table p95 7
+OK    200/san ΓåÆ g├╢nd╔Örildi 200/san | x╔Öta 0% | p50 4 / p95 9 / p99 18 ms | 7.74 MB/san | table p95 7, metricRoute p95 7, tile p95 9, navRoute p95 9
+OK    400/san ΓåÆ g├╢nd╔Örildi 399.9/san | x╔Öta 0% | p50 5 / p95 10 / p99 20 ms | 15.29 MB/san | tile p95 11, navRoute p95 10, metricRoute p95 8, table p95 9
+XX    800/san ΓåÆ g├╢nd╔Örildi 621.3/san | x╔Öta 20.73% | p50 2028 / p95 8236 / p99 9449 ms | 21.88 MB/san | metricRoute p95 6245, table p95 6332, tile p95 8552, navRoute p95 7881
+     x╔Ötalar: {"tile:TIMEOUT":761}
+N╞ÅT─░C╞Å 1 x eco: problemsiz ╔Ön y├╝ks╔Ök pill╔Ö 400 sor─ƒu/san
+MAP_JSON {"label":"1 x eco","mode":"mix","maxOkRps":400,"steps":[{"targetRps":25,"sentRps":25,"n":1000,"errPct":0,"p50":5,"p95":7,"p99":10,"dropped":0,"mbPerSec":1.02,"errors":{},"unauthorized":0,"pass":true},{"targetRps":50,"sentRps":50,"n":2000,"errPct":0,"p50":4,"p95":6,"p99":9,"dropped":0,"mbPerSec":1.93,"errors":{},"unauthorized":0,"pass":true},{"targetRps":100,"sentRps":100,"n":4000,"errPct":0,"p50":4,"p95":7,"p99":10,"dropped":0,"mbPerSec":3.78,"errors":{},"unauthorized":0,"pass":true},{"targetRps":200,"sentRps":200,"n":8000,"errPct":0,"p50":4,"p95":9,"p99":18,"dropped":0,"mbPerSec":7.74,"errors":{},"unauthorized":0,"pass":true},{"targetRps":400,"sentRps":399.9,"n":15999,"errPct":0,"p50":5,"p95":10,"p99":20,"dropped":0,"mbPerSec":15.29,"errors":{},"unauthorized":0,"pass":true},{"targetRps":800,"sentRps":621.3,"n":25542,"errPct":20.73,"p50":2028,"p95":8236,"p99":9449,"dropped":5719,"mbPerSec":21.88,"errors":{"tile:TIMEOUT":761},"unauthorized":0,"pass":false}]}
+
+heroku : Running node scripts/loadtest/maptest.js on baras-staging-us... starting, run.7440
+    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.7440:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Running node scripts/loadtest/maptest.js on baras-staging-us... connecting, run.7440Running node scripts/loadtest/mapte
+st.js on baras-staging-us... up, run.7440
+
+===== X╞ÅR─░T╞Å SERVER─░ TEST─░: 1 x basic | rejim mix | pill╔Ö 40 san =====
+OK     25/san ΓåÆ g├╢nd╔Örildi 25/san | x╔Öta 0% | p50 4 / p95 17 / p99 29 ms | 0.93 MB/san | metricRoute p95 22, tile p95 16, navRoute p95 18, table p95 17
+OK     50/san ΓåÆ g├╢nd╔Örildi 50/san | x╔Öta 0% | p50 3 / p95 7 / p99 17 ms | 1.88 MB/san | navRoute p95 10, table p95 8, tile p95 6, metricRoute p95 6
+OK    100/san ΓåÆ g├╢nd╔Örildi 100/san | x╔Öta 0% | p50 4 / p95 8 / p99 20 ms | 3.77 MB/san | tile p95 6, table p95 9, navRoute p95 11, metricRoute p95 7
+OK    200/san ΓåÆ g├╢nd╔Örildi 200/san | x╔Öta 0% | p50 4 / p95 6 / p99 8 ms | 7.66 MB/san | tile p95 5, metricRoute p95 6, navRoute p95 8, table p95 7
+OK    400/san ΓåÆ g├╢nd╔Örildi 399.9/san | x╔Öta 0% | p50 4 / p95 7 / p99 11 ms | 15.3 MB/san | tile p95 7, navRoute p95 9, metricRoute p95 7, table p95 8
+OK    800/san ΓåÆ g├╢nd╔Örildi 799.8/san | x╔Öta 0% | p50 5 / p95 10 / p99 21 ms | 30.63 MB/san | tile p95 9, metricRoute p95 11, table p95 12, navRoute p95 14
+XX   1200/san ΓåÆ g├╢nd╔Örildi 1073.1/san | x╔Öta 11.09% | p50 543 / p95 4658 / p99 8223 ms | 40.7 MB/san | tile p95 5012, table p95 3099, navRoute p95 3720, metricRoute p95 2895
+     x╔Ötalar: {"tile:TIMEOUT":229,"metricRoute:TIMEOUT":13,"table:TIMEOUT":7,"navRoute:TIMEOUT":7}
+N╞ÅT─░C╞Å 1 x basic: problemsiz ╔Ön y├╝ks╔Ök pill╔Ö 800 sor─ƒu/san
+MAP_JSON {"label":"1 x basic","mode":"mix","maxOkRps":800,"steps":[{"targetRps":25,"sentRps":25,"n":1000,"errPct":0,"p50":4,"p95":17,"p99":29,"dropped":0,"mbPerSec":0.93,"errors":{},"unauthorized":0,"pass":true},{"targetRps":50,"sentRps":50,"n":2000,"errPct":0,"p50":3,"p95":7,"p99":17,"dropped":0,"mbPerSec":1.88,"errors":{},"unauthorized":0,"pass":true},{"targetRps":100,"sentRps":100,"n":4000,"errPct":0,"p50":4,"p95":8,"p99":20,"dropped":0,"mbPerSec":3.77,"errors":{},"unauthorized":0,"pass":true},{"targetRps":200,"sentRps":200,"n":7999,"errPct":0,"p50":4,"p95":6,"p99":8,"dropped":0,"mbPerSec":7.66,"errors":{},"unauthorized":0,"pass":true},{"targetRps":400,"sentRps":399.9,"n":15997,"errPct":0,"p50":4,"p95":7,"p99":11,"dropped":0,"mbPerSec":15.3,"errors":{},"unauthorized":0,"pass":true},{"targetRps":800,"sentRps":799.8,"n":31997,"errPct":0,"p50":5,"p95":10,"p99":21,"dropped":0,"mbPerSec":30.63,"errors":{},"unauthorized":0,"pass":true},{"targetRps":1200,"sentRps":1073.1,"n":42927,"errPct":11.09,"p50":543,"p95":4658,"p99":8223,"dropped":5069,"mbPerSec":40.7,"errors":{"tile:TIMEOUT":229,"metricRoute:TIMEOUT":13,"table:TIMEOUT":7,"navRoute:TIMEOUT":7},"unauthorized":0,"pass":false}]}
+
+heroku : Running node scripts/loadtest/maptest.js on baras-staging-us... starting, run.6645
+    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.6645:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Running node scripts/loadtest/maptest.js on baras-staging-us... connecting, run.6645Running node scripts/loadtest/mapte
+st.js on baras-staging-us... up, run.6645
+
+===== X╞ÅR─░T╞Å SERVER─░ TEST─░: 1 x standard-1x | rejim mix | pill╔Ö 40 san =====
+OK     25/san ΓåÆ g├╢nd╔Örildi 25/san | x╔Öta 0% | p50 4 / p95 7 / p99 10 ms | 1 MB/san | metricRoute p95 6, tile p95 7, table p95 7, navRoute p95 9
+OK     50/san ΓåÆ g├╢nd╔Örildi 50/san | x╔Öta 0% | p50 4 / p95 7 / p99 10 ms | 1.89 MB/san | tile p95 6, metricRoute p95 6, table p95 7, navRoute p95 8
+OK    100/san ΓåÆ g├╢nd╔Örildi 100/san | x╔Öta 0% | p50 3 / p95 6 / p99 9 ms | 3.88 MB/san | tile p95 6, table p95 6, metricRoute p95 5, navRoute p95 7
+OK    200/san ΓåÆ g├╢nd╔Örildi 200/san | x╔Öta 0% | p50 4 / p95 7 / p99 18 ms | 7.61 MB/san | tile p95 7, navRoute p95 8, metricRoute p95 6, table p95 7
+OK    400/san ΓåÆ g├╢nd╔Örildi 399.9/san | x╔Öta 0% | p50 4 / p95 8 / p99 15 ms | 15.43 MB/san | tile p95 8, table p95 7, metricRoute p95 7, navRoute p95 8
+XX    800/san ΓåÆ g├╢nd╔Örildi 707.5/san | x╔Öta 12.37% | p50 6 / p95 6897 / p99 9110 ms | 26.49 MB/san | navRoute p95 7062, metricRoute p95 5594, tile p95 7513, table p95 5578
+     x╔Ötalar: {"tile:TIMEOUT":263}
+N╞ÅT─░C╞Å 1 x standard-1x: problemsiz ╔Ön y├╝ks╔Ök pill╔Ö 400 sor─ƒu/san
+MAP_JSON {"label":"1 x standard-1x","mode":"mix","maxOkRps":400,"steps":[{"targetRps":25,"sentRps":25,"n":1000,"errPct":0,"p50":4,"p95":7,"p99":10,"dropped":0,"mbPerSec":1,"errors":{},"unauthorized":0,"pass":true},{"targetRps":50,"sentRps":50,"n":2000,"errPct":0,"p50":4,"p95":7,"p99":10,"dropped":0,"mbPerSec":1.89,"errors":{},"unauthorized":0,"pass":true},{"targetRps":100,"sentRps":100,"n":4000,"errPct":0,"p50":3,"p95":6,"p99":9,"dropped":0,"mbPerSec":3.88,"errors":{},"unauthorized":0,"pass":true},{"targetRps":200,"sentRps":200,"n":8000,"errPct":0,"p50":4,"p95":7,"p99":18,"dropped":0,"mbPerSec":7.61,"errors":{},"unauthorized":0,"pass":true},{"targetRps":400,"sentRps":399.9,"n":15997,"errPct":0,"p50":4,"p95":8,"p99":15,"dropped":0,"mbPerSec":15.43,"errors":{},"unauthorized":0,"pass":true},{"targetRps":800,"sentRps":707.5,"n":28301,"errPct":12.37,"p50":6,"p95":6897,"p99":9110,"dropped":3695,"mbPerSec":26.49,"errors":{"tile:TIMEOUT":263},"unauthorized":0,"pass":false}]}
+
+heroku : Running node scripts/loadtest/maptest.js on baras-staging-us... starting, run.8385
+    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.8385:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Running node scripts/loadtest/maptest.js on baras-staging-us... connecting, run.8385Running node scripts/loadtest/mapte
+st.js on baras-staging-us... up, run.8385
+
+===== X╞ÅR─░T╞Å SERVER─░ TEST─░: 1 x standard-2x | rejim mix | pill╔Ö 40 san =====
+OK     25/san ΓåÆ g├╢nd╔Örildi 25/san | x╔Öta 0% | p50 4 / p95 7 / p99 10 ms | 0.95 MB/san | tile p95 5, navRoute p95 10, metricRoute p95 6, table p95 9
+OK     50/san ΓåÆ g├╢nd╔Örildi 50/san | x╔Öta 0% | p50 3 / p95 6 / p99 8 ms | 1.86 MB/san | tile p95 4, navRoute p95 7, metricRoute p95 5, table p95 7
+OK    100/san ΓåÆ g├╢nd╔Örildi 100/san | x╔Öta 0% | p50 3 / p95 6 / p99 8 ms | 3.89 MB/san | tile p95 4, metricRoute p95 5, navRoute p95 7, table p95 6
+OK    200/san ΓåÆ g├╢nd╔Örildi 200/san | x╔Öta 0% | p50 4 / p95 6 / p99 8 ms | 7.69 MB/san | tile p95 5, navRoute p95 8, metricRoute p95 6, table p95 8
+OK    400/san ΓåÆ g├╢nd╔Örildi 399.9/san | x╔Öta 0% | p50 4 / p95 8 / p99 11 ms | 15.27 MB/san | tile p95 6, navRoute p95 10, metricRoute p95 8, table p95 9
+OK    800/san ΓåÆ g├╢nd╔Örildi 799.8/san | x╔Öta 0% | p50 5 / p95 12 / p99 195 ms | 30.58 MB/san | tile p95 9, table p95 14, metricRoute p95 12, navRoute p95 17
+XX   1200/san ΓåÆ g├╢nd╔Örildi 1064.3/san | x╔Öta 9.53% | p50 21 / p95 4709 / p99 6722 ms | 40.64 MB/san | tile p95 5039, metricRoute p95 3102, table p95 3020, navRoute p95 4031
+     x╔Ötalar: {"tile:TIMEOUT":80}
+N╞ÅT─░C╞Å 1 x standard-2x: problemsiz ╔Ön y├╝ks╔Ök pill╔Ö 800 sor─ƒu/san
+MAP_JSON {"label":"1 x standard-2x","mode":"mix","maxOkRps":800,"steps":[{"targetRps":25,"sentRps":25,"n":1000,"errPct":0,"p50":4,"p95":7,"p99":10,"dropped":0,"mbPerSec":0.95,"errors":{},"unauthorized":0,"pass":true},{"targetRps":50,"sentRps":50,"n":2000,"errPct":0,"p50":3,"p95":6,"p99":8,"dropped":0,"mbPerSec":1.86,"errors":{},"unauthorized":0,"pass":true},{"targetRps":100,"sentRps":100,"n":4000,"errPct":0,"p50":3,"p95":6,"p99":8,"dropped":0,"mbPerSec":3.89,"errors":{},"unauthorized":0,"pass":true},{"targetRps":200,"sentRps":200,"n":8000,"errPct":0,"p50":4,"p95":6,"p99":8,"dropped":0,"mbPerSec":7.69,"errors":{},"unauthorized":0,"pass":true},{"targetRps":400,"sentRps":399.9,"n":15998,"errPct":0,"p50":4,"p95":8,"p99":11,"dropped":0,"mbPerSec":15.27,"errors":{},"unauthorized":0,"pass":true},{"targetRps":800,"sentRps":799.8,"n":31993,"errPct":0,"p50":5,"p95":12,"p99":195,"dropped":0,"mbPerSec":30.58,"errors":{},"unauthorized":0,"pass":true},{"targetRps":1200,"sentRps":1064.3,"n":43125,"errPct":9.53,"p50":21,"p95":4709,"p99":6722,"dropped":4453,"mbPerSec":40.64,"errors":{"tile:TIMEOUT":80},"unauthorized":0,"pass":false}]}
+
+heroku : Running node scripts/loadtest/maptest.js on baras-staging-us... starting, run.5472
+    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.5472:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Running node scripts/loadtest/maptest.js on baras-staging-us... connecting, run.5472Running node scripts/loadtest/mapte
+st.js on baras-staging-us... up, run.5472
+
+===== X╞ÅR─░T╞Å SERVER─░ TEST─░: 1 x performance-m | rejim mix | pill╔Ö 40 san =====
+OK     25/san ΓåÆ g├╢nd╔Örildi 25/san | x╔Öta 0% | p50 4 / p95 7 / p99 9 ms | 0.95 MB/san | tile p95 5, table p95 8, metricRoute p95 7, navRoute p95 8
+OK     50/san ΓåÆ g├╢nd╔Örildi 50/san | x╔Öta 0% | p50 5 / p95 8 / p99 10 ms | 1.92 MB/san | navRoute p95 10, tile p95 6, metricRoute p95 8, table p95 9
+OK    100/san ΓåÆ g├╢nd╔Örildi 100/san | x╔Öta 0% | p50 4 / p95 7 / p99 10 ms | 3.79 MB/san | tile p95 5, metricRoute p95 7, table p95 10, navRoute p95 10
+OK    200/san ΓåÆ g├╢nd╔Örildi 200/san | x╔Öta 0% | p50 4 / p95 8 / p99 11 ms | 7.68 MB/san | navRoute p95 10, metricRoute p95 8, tile p95 5, table p95 9
+OK    400/san ΓåÆ g├╢nd╔Örildi 399.9/san | x╔Öta 0% | p50 4 / p95 9 / p99 14 ms | 15.32 MB/san | tile p95 7, metricRoute p95 10, navRoute p95 12, table p95 11
+OK    800/san ΓåÆ g├╢nd╔Örildi 799.8/san | x╔Öta 0% | p50 5 / p95 12 / p99 33 ms | 30.67 MB/san | metricRoute p95 11, tile p95 12, navRoute p95 13, table p95 12
+XX   1200/san ΓåÆ g├╢nd╔Örildi 967.8/san | x╔Öta 20.22% | p50 1995 / p95 5779 / p99 8571 ms | 36.09 MB/san | metricRoute p95 3653, tile p95 6158, table p95 3708, navRoute p95 4213
+     x╔Ötalar: {"tile:TIMEOUT":497,"navRoute:TIMEOUT":54,"metricRoute:TIMEOUT":38,"table:TIMEOUT":20}
+N╞ÅT─░C╞Å 1 x performance-m: problemsiz ╔Ön y├╝ks╔Ök pill╔Ö 800 sor─ƒu/san
+MAP_JSON {"label":"1 x performance-m","mode":"mix","maxOkRps":800,"steps":[{"targetRps":25,"sentRps":25,"n":1000,"errPct":0,"p50":4,"p95":7,"p99":9,"dropped":0,"mbPerSec":0.95,"errors":{},"unauthorized":0,"pass":true},{"targetRps":50,"sentRps":50,"n":2000,"errPct":0,"p50":5,"p95":8,"p99":10,"dropped":0,"mbPerSec":1.92,"errors":{},"unauthorized":0,"pass":true},{"targetRps":100,"sentRps":100,"n":4000,"errPct":0,"p50":4,"p95":7,"p99":10,"dropped":0,"mbPerSec":3.79,"errors":{},"unauthorized":0,"pass":true},{"targetRps":200,"sentRps":200,"n":7999,"errPct":0,"p50":4,"p95":8,"p99":11,"dropped":0,"mbPerSec":7.68,"errors":{},"unauthorized":0,"pass":true},{"targetRps":400,"sentRps":399.9,"n":15999,"errPct":0,"p50":4,"p95":9,"p99":14,"dropped":0,"mbPerSec":15.32,"errors":{},"unauthorized":0,"pass":true},{"targetRps":800,"sentRps":799.8,"n":31998,"errPct":0,"p50":5,"p95":12,"p99":33,"dropped":0,"mbPerSec":30.67,"errors":{},"unauthorized":0,"pass":true},{"targetRps":1200,"sentRps":967.8,"n":38739,"errPct":20.22,"p50":1995,"p95":5779,"p99":8571,"dropped":9053,"mbPerSec":36.09,"errors":{"tile:TIMEOUT":497,"navRoute:TIMEOUT":54,"metricRoute:TIMEOUT":38,"table:TIMEOUT":20},"unauthorized":0,"pass":false}]}
+
+heroku : Running node scripts/loadtest/maptest.js on baras-staging-us... starting, run.5079
+    + CategoryInfo          : NotSpecified: (Running node sc...rting, run.5079:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+Running node scripts/loadtest/maptest.js on baras-staging-us... connecting, run.5079Running node scripts/loadtest/mapte
+st.js on baras-staging-us... up, run.5079
+
+===== X╞ÅR─░T╞Å SERVER─░ TEST─░: 2 x standard-2x | rejim mix | pill╔Ö 40 san =====
+OK     25/san ΓåÆ g├╢nd╔Örildi 25/san | x╔Öta 0% | p50 4 / p95 7 / p99 9 ms | 0.95 MB/san | tile p95 5, table p95 7, navRoute p95 9, metricRoute p95 7
+OK     50/san ΓåÆ g├╢nd╔Örildi 50/san | x╔Öta 0% | p50 4 / p95 7 / p99 8 ms | 1.95 MB/san | tile p95 5, navRoute p95 8, metricRoute p95 6, table p95 7
+OK    100/san ΓåÆ g├╢nd╔Örildi 100/san | x╔Öta 0% | p50 4 / p95 6 / p99 8 ms | 3.77 MB/san | navRoute p95 8, metricRoute p95 6, tile p95 5, table p95 7
+OK    200/san ΓåÆ g├╢nd╔Örildi 200/san | x╔Öta 0% | p50 4 / p95 7 / p99 10 ms | 7.77 MB/san | tile p95 6, metricRoute p95 7, navRoute p95 9, table p95 9
+OK    400/san ΓåÆ g├╢nd╔Örildi 399.9/san | x╔Öta 0% | p50 4 / p95 7 / p99 11 ms | 15.19 MB/san | tile p95 6, table p95 9, navRoute p95 10, metricRoute p95 7
+OK    800/san ΓåÆ g├╢nd╔Örildi 799.8/san | x╔Öta 0% | p50 5 / p95 11 / p99 83 ms | 30.63 MB/san | navRoute p95 12, metricRoute p95 10, tile p95 11, table p95 11
+XX   1200/san ΓåÆ g├╢nd╔Örildi 1068.5/san | x╔Öta 11.11% | p50 792 / p95 4657 / p99 6577 ms | 40.86 MB/san | tile p95 4979, metricRoute p95 2942, table p95 3044, navRoute p95 3923
+     x╔Ötalar: {"tile:TIMEOUT":81}
+N╞ÅT─░C╞Å 2 x standard-2x: problemsiz ╔Ön y├╝ks╔Ök pill╔Ö 800 sor─ƒu/san
+MAP_JSON {"label":"2 x standard-2x","mode":"mix","maxOkRps":800,"steps":[{"targetRps":25,"sentRps":25,"n":1000,"errPct":0,"p50":4,"p95":7,"p99":9,"dropped":0,"mbPerSec":0.95,"errors":{},"unauthorized":0,"pass":true},{"targetRps":50,"sentRps":50,"n":2000,"errPct":0,"p50":4,"p95":7,"p99":8,"dropped":0,"mbPerSec":1.95,"errors":{},"unauthorized":0,"pass":true},{"targetRps":100,"sentRps":100,"n":4000,"errPct":0,"p50":4,"p95":6,"p99":8,"dropped":0,"mbPerSec":3.77,"errors":{},"unauthorized":0,"pass":true},{"targetRps":200,"sentRps":200,"n":7999,"errPct":0,"p50":4,"p95":7,"p99":10,"dropped":0,"mbPerSec":7.77,"errors":{},"unauthorized":0,"pass":true},{"targetRps":400,"sentRps":399.9,"n":16000,"errPct":0,"p50":4,"p95":7,"p99":11,"dropped":0,"mbPerSec":15.19,"errors":{},"unauthorized":0,"pass":true},{"targetRps":800,"sentRps":799.8,"n":31997,"errPct":0,"p50":5,"p95":11,"p99":83,"dropped":0,"mbPerSec":30.63,"errors":{},"unauthorized":0,"pass":true},{"targetRps":1200,"sentRps":1068.5,"n":42750,"errPct":11.11,"p50":792,"p95":4657,"p99":6577,"dropped":5250,"mbPerSec":40.86,"errors":{"tile:TIMEOUT":81},"unauthorized":0,"pass":false}]}
+

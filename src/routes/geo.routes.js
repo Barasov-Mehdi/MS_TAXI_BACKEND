@@ -4,6 +4,7 @@
  *   GET /geo/reverse?lat=&lng=                  GPS nöqtəsinin ünvanı öz bazadan
  *   GET /geo/house-numbers/:z/:x/:y   kafeldəki evlərin nömrələri (GeoJSON), yalnız z = 15
  *   POST /geo/route   marşrut (öz OSRM serveri, Mapbox Directions formatında): xətt + naviqasiya addımları
+ *   POST /geo/distances   bir nöqtədən 24-ə qədər ünvana yol məsafəsi (öz OSRM, Mapbox Matrix əvəzinə)
  *
  * Qayda: tətbiqlər HƏMİŞƏ əvvəl buranı soruşur. Mapbox yalnız burada heç nə tapılmayanda
  * və ya müştəri "Daha çox nəticə" düyməsini basanda çağırılır.
@@ -74,6 +75,26 @@ router.post('/route', async (req, res, next) => {
     const result = await routeService.directions(points, { steps: req.body.steps === true, heading, curb: req.body.curb !== false });
     if (!result) throw new AppError('ROUTE_UNAVAILABLE', 'Marşrut hazırda hesablana bilmir', 503);
     ok(res, result);
+  } catch (e) {
+    next(e);
+  }
+});
+
+/**
+ * POST /geo/distances  { origin: {lat,lng}, points: [{lat,lng}, ...] (1–24) }
+ *   → { results: [{distanceM, durationMin} | null, ...] }  (points ilə eyni sırada; null — yol tapılmadı)
+ * Server əlçatan deyilsə 503: tətbiq düz xətt məsafəsini göstərir (Mapbox-a getmir).
+ */
+router.post('/distances', async (req, res, next) => {
+  try {
+    const origin = knownPlaces.validPoint(req.body && req.body.origin && req.body.origin.lat, req.body && req.body.origin && req.body.origin.lng);
+    const raw = Array.isArray(req.body && req.body.points) ? req.body.points : null;
+    if (!origin || !raw || raw.length < 1 || raw.length > 24) throw new AppError('INVALID_POINTS', 'Başlanğıc və 1–24 ünvan lazımdır', 400);
+    const points = raw.map((p) => knownPlaces.validPoint(p && p.lat, p && p.lng));
+    if (points.some((p) => !p)) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
+    const results = await routeService.roadDistances(origin, points);
+    if (!results) throw new AppError('ROUTE_UNAVAILABLE', 'Məsafə hazırda hesablana bilmir', 503);
+    ok(res, { results });
   } catch (e) {
     next(e);
   }
