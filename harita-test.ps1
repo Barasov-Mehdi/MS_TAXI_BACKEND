@@ -14,7 +14,7 @@ param(
   [string]$Runner = "baras-staging-us",
   [string]$Configs = "eco:1,basic:1,standard-1x:1,standard-2x:1,performance-m:1,standard-2x:2",
   [string]$Steps = "25,50,100,200,400,800,1200,1600",
-  [int]$StepS = 40,
+  [int]$StepSec = 40,
   [string]$Mode = "mix"
 )
 $ErrorActionPreference = "Continue"
@@ -59,10 +59,10 @@ try {
     if (-not $ok) { Warn "$label hazir olmadi - atlanir"; "`n===== $label : HAZIR OLMADI =====" | Add-Content -Encoding UTF8 $out; continue }
     Start-Sleep 20  # yeni dyno(lar) tamamen isinsin (OSRM verisi RAM'e)
 
-    $steps = $Steps.Split(',').Count
-    $timeout = $steps * ($StepS + 15) + 180
+    $stepCount = $Steps.Split(',').Count
+    $timeout = $stepCount * ($StepSec + 15) + 180
     Write-Host "   test calisiyor (en fazla ~$([int]($timeout/60)) dk)..."
-    $e = "MAP_URL=$url;MAP_KEY=$key;LABEL=$label;MODE=$Mode;STEPS=$Steps;STEP_S=$StepS"
+    $e = "MAP_URL=$url;MAP_KEY=$key;LABEL=$label;MODE=$Mode;STEPS=$Steps;STEP_S=$StepSec"
     $res = Hk @("run", "--no-tty", "-s", "standard-2x", "-e", $e, "-a", $Runner, "--", "node", "scripts/loadtest/maptest.js") $timeout
     $res | Add-Content -Encoding UTF8 $out
     if ($res -match '"maxOkRps":(\d+)') { Write-Host "   $label -> problemsiz en yuksek: $($Matches[1]) sorgu/san" -ForegroundColor Green }
