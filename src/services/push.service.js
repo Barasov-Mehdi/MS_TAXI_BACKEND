@@ -308,9 +308,71 @@ const CUSTOMER_STYLE = {
   app_update: { channelId: 'c_news', sound: 'snd_support', icon: 'ic_stat_notify', color: '#00B14F' },
 };
 const CUSTOMER_DEFAULT_STYLE = { channelId: 'c_trip', sound: 'snd_trip', icon: 'ic_stat_notify', color: '#00B14F' };
+// Köhnə tətbiqlərdə yeni növlər üçün kanal yoxdur: ən yaxın köhnə görünüş
+CUSTOMER_STYLE.driver_queued = CUSTOMER_STYLE.driver_assigned;
+CUSTOMER_STYLE.driver_heading = CUSTOMER_STYLE.driver_assigned;
 
-function customerAndroidNotification(type, tag) {
-  const st = CUSTOMER_STYLE[type] || CUSTOMER_DEFAULT_STYLE;
+/**
+ * Səslər v2 (sərnişin tətbiqi build >= CUSTOMER_SOUND_V2_MIN_BUILD): hər hadisənin ÖZ səsi və ÖZ kanalı (c2_*).
+ * Kanal id-ləri yenidir, çünki Android kanalın səsini yaradılandan sonra dəyişmir, köhnə kanallar isə səsə rəqəmli
+ * resurs id-si ilə bağlanmışdı (yeni səs faylı əlavə olunanda id-lər sürüşür → səhv səs çalınırdı).
+ * Köhnə tətbiqlərə köhnə c_* kanalları ilə göndərilir (onlarda c2_* kanalı yoxdur → standart səs olardı).
+ */
+const CUSTOMER_SOUND_V2_MIN_BUILD = Number(process.env.CUSTOMER_SOUND_V2_MIN_BUILD || 83);
+const v2 = (ch, sound, icon, color) => ({ channelId: `c2_${ch}`, sound, icon, color });
+const GREEN = '#00B14F';
+const RED = '#D93025';
+const AMBER = '#B26A00';
+const BLUE = '#1D5FD1';
+const V2_TRIP = v2('trip', 'snd_trip', 'ic_notif_route', BLUE);
+const V2_DONE = v2('trip_done', 'snd_trip_done', 'ic_notif_check', GREEN);
+const V2_ALERT = v2('alert', 'snd_alert', 'ic_notif_route', RED);
+const V2_CANCELLED = v2('cancelled', 'snd_cancelled', 'ic_notif_cancel', RED);
+const V2_FOUND = v2('driver_found', 'snd_driver_found', 'ic_notif_car', GREEN);
+const CUSTOMER_STYLE_V2 = {
+  driver_assigned: V2_FOUND,
+  driver_heading: V2_FOUND, // növbəli sifariş başladı: sürücü yola çıxdı
+  driver_queued: v2('driver_queued', 'snd_driver_queued', 'ic_notif_car', GREEN),
+  driver_arrived: v2('driver_arrived', 'snd_driver_arrived', 'ic_notif_pin', GREEN),
+  trip_started: V2_TRIP,
+  searching: v2('searching', 'snd_searching', 'ic_notif_search', AMBER),
+  trip_stopped: V2_ALERT,
+  trip_completed: V2_DONE,
+  no_driver: v2('no_driver', 'snd_no_driver', 'ic_notif_cancel', AMBER),
+  order_cancelled: V2_CANCELLED,
+  chat_message: v2('chat', 'snd_message_in', 'ic_notif_chat', GREEN),
+  support_message: v2('support', 'snd_support', 'ic_notif_support', '#6D3FD6'),
+  test: v2('trip', 'snd_trip', 'ic_stat_notify', GREEN),
+  scheduled_reminder: v2('reminder', 'snd_reminder', 'ic_notif_route', BLUE),
+  scheduled_order: v2('reminder', 'snd_reminder', 'ic_notif_search', GREEN),
+  scheduled_failed: v2('no_driver', 'snd_no_driver', 'ic_notif_cancel', RED),
+  news: v2('news', 'snd_news', 'ic_stat_notify', GREEN),
+  app_update: v2('news', 'snd_news', 'ic_stat_notify', GREEN),
+  referral_reward: v2('reward', 'snd_reward', 'ic_stat_notify', GREEN),
+  // Uşaq rejimi (data.kind) və şəhərlərarası (data.event) — hadisəyə görə
+  'child_trip:started': V2_TRIP,
+  'child_trip:completed': V2_DONE,
+  'child_trip:stopped': V2_ALERT,
+  'intercity:tripStarted': V2_TRIP,
+  'intercity:tripCompleted': V2_DONE,
+  'intercity:tripCancelled': V2_CANCELLED,
+  'intercity:tripCancelledAdmin': V2_CANCELLED,
+  'intercity:tripExpired': V2_CANCELLED,
+};
+const CUSTOMER_DEFAULT_STYLE_V2 = v2('trip', 'snd_trip', 'ic_stat_notify', GREEN);
+
+/** Sərnişin bildirişinin görünüşü: növ (+ uşaq / şəhərlərarası hadisəsi) və tətbiqin build nömrəsinə görə. */
+function customerStyle(type, data, appBuild) {
+  if (Number(appBuild) >= CUSTOMER_SOUND_V2_MIN_BUILD) {
+    const d = data || {};
+    const sub = type === 'child_trip' ? d.kind : type === 'intercity' ? d.event : null;
+    return (sub && CUSTOMER_STYLE_V2[`${type}:${sub}`]) || CUSTOMER_STYLE_V2[type] || CUSTOMER_DEFAULT_STYLE_V2;
+  }
+  return CUSTOMER_STYLE[type] || CUSTOMER_DEFAULT_STYLE;
+}
+
+function customerAndroidNotification(type, tag, data, appBuild) {
+  const st = customerStyle(type, data, appBuild);
   return {
     channelId: st.channelId,
     sound: st.sound,
@@ -322,7 +384,7 @@ function customerAndroidNotification(type, tag) {
 }
 
 /** Sərnişin üçün FCM mesajı (tək və kütləvi göndəriş üçün eyni format). */
-function buildCustomerMessage(token, { title, body, type, data = {}, tag, ttlMs = 30 * 60 * 1000, imageUrl }) {
+function buildCustomerMessage(token, { title, body, type, data = {}, tag, ttlMs = 30 * 60 * 1000, imageUrl, appVersionCode }) {
   const payload = { type: str(type) };
   for (const [k, v] of Object.entries(data || {})) payload[k] = str(v);
   return {
@@ -332,7 +394,7 @@ function buildCustomerMessage(token, { title, body, type, data = {}, tag, ttlMs 
     android: {
       priority: 'high',
       ttl: Math.max(1000, ttlMs),
-      notification: customerAndroidNotification(type, tag),
+      notification: customerAndroidNotification(type, tag, data, appVersionCode),
     },
   };
 }
@@ -342,10 +404,12 @@ function buildCustomerMessage(token, { title, body, type, data = {}, tag, ttlMs 
 async function sendToCustomer(customerId, { title, body, type, channel = 'trip', data = {}, tag, ttlMs = 30 * 60 * 1000, imageUrl }) {
   const m = init('customer');
   if (!m || !customerId) return false;
-  const customer = await Customer.findById(customerId).select('+fcmToken').lean();
+  const customer = await Customer.findById(customerId).select('+fcmToken appVersionCode').lean();
   if (!customer || !customer.fcmToken) return false;
   try {
-    await sendVia('customer', m, buildCustomerMessage(customer.fcmToken, { title, body, type, data, tag, ttlMs, imageUrl }));
+    await sendVia('customer', m, buildCustomerMessage(customer.fcmToken, {
+      title, body, type, data, tag, ttlMs, imageUrl, appVersionCode: customer.appVersionCode,
+    }));
     noteResult('customer');
     return true;
   } catch (e) {
@@ -365,7 +429,7 @@ const BULK_SIZE = 500; // FCM sendEach: bir çağırışda ən çox 500 mesaj
 /**
  * KÜTLƏVİ göndəriş (yeniliklər, yeniləmə bildirişi): 500-lük paketlərlə FCM sendEach.
  * Əvvəl hər müştəri üçün ayrıca DB oxunuşu + ayrıca FCM sorğusu gedirdi (100 000 müştəri → 100 000 + 100 000).
- * items: [{ customerId, token, title, body, type, data, tag, ttlMs, imageUrl }]
+ * items: [{ customerId, token, title, body, type, data, tag, ttlMs, imageUrl, appVersionCode }] (appVersionCode: səs/kanal seçimi)
  * Ölü tokenlər (tətbiq silinib) toplu təmizlənir. Başqa Firebase layihəsinin tokenləri ehtiyat açarla göndərilir.
  * @returns {Promise<{sent:number, failed:number, removed:number}>}
  */
@@ -754,7 +818,7 @@ async function testCustomer(customerId) {
     return out;
   }
   out.firebase = true;
-  const c = await Customer.findById(customerId).select('+fcmToken fcmTokenUpdatedAt').lean();
+  const c = await Customer.findById(customerId).select('+fcmToken fcmTokenUpdatedAt appVersionCode').lean();
   if (!c || !c.fcmToken) {
     out.hint = 'Sərnişinin cihaz tokeni serverdə YOXDUR. Sərnişin tətbiqi tokeni POST /customers/fcm-token ilə göndərmir və ya bildiriş icazəsi verilməyib. Problem sərnişin tətbiqindədir.';
     return out;
@@ -765,7 +829,7 @@ async function testCustomer(customerId) {
     token: c.fcmToken,
     notification: { title: 'Test bildirişi ✔', body: 'Baras: bildirişlər işləyir.' },
     data: { type: 'test' },
-    android: { priority: 'high', ttl: 120000, notification: customerAndroidNotification('test', 'push_test') },
+    android: { priority: 'high', ttl: 120000, notification: customerAndroidNotification('test', 'push_test', {}, c.appVersionCode) },
   };
   try {
     await m.send(message);
@@ -821,6 +885,8 @@ module.exports = {
   sendBulkToCustomers,
   broadcastToCustomers,
   CUSTOMER_STYLE,
+  CUSTOMER_STYLE_V2,
+  customerStyle,
   CHANNEL,
   CLICK_ACTION,
 };

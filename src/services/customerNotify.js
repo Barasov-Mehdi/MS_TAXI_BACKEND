@@ -22,6 +22,7 @@ const TEXTS = {
     driver: 'Sürücü',
     assigned: ['Sürücü tapıldı', '{name} sizə doğru gəlir{carPart}'],
     queued: ['Sürücü tapıldı', 'Sürücü əvvəlki səfərini bitirən kimi sizə doğru gələcək'],
+    heading: ['Sürücü yola çıxdı', 'Sürücü əvvəlki səfərini bitirdi və sizə doğru gəlir'],
     arrivedCar: ['Sürücü çatdı', '{car} sizi gözləyir'],
     arrived: ['Sürücü çatdı', 'Sürücü sizi gözləyir'],
     started: ['Səfər başladı', 'Yaxşı yol! Səfəri tətbiqdə canlı izləyə bilərsiniz'],
@@ -37,6 +38,7 @@ const TEXTS = {
     driver: 'Водитель',
     assigned: ['Водитель найден', '{name} едет к вам{carPart}'],
     queued: ['Водитель найден', 'Водитель приедет к вам, как только завершит текущую поездку'],
+    heading: ['Водитель выехал', 'Водитель завершил предыдущую поездку и едет к вам'],
     arrivedCar: ['Водитель прибыл', '{car} ждёт вас'],
     arrived: ['Водитель прибыл', 'Водитель ждёт вас'],
     started: ['Поездка началась', 'Хорошей дороги! Следите за поездкой в приложении'],
@@ -52,6 +54,7 @@ const TEXTS = {
     driver: 'Driver',
     assigned: ['Driver found', '{name} is heading to you{carPart}'],
     queued: ['Driver found', 'Your driver will come to you after finishing the current ride'],
+    heading: ['Your driver is on the way', 'Your driver finished the previous ride and is heading to you'],
     arrivedCar: ['Driver arrived', '{car} is waiting for you'],
     arrived: ['Driver arrived', 'Your driver is waiting for you'],
     started: ['Trip started', 'Have a good ride! Track your trip live in the app'],
@@ -67,6 +70,7 @@ const TEXTS = {
     driver: 'Sürücü',
     assigned: ['Sürücü bulundu', '{name} size doğru geliyor{carPart}'],
     queued: ['Sürücü bulundu', 'Sürücü önceki yolculuğunu bitirince size gelecek'],
+    heading: ['Sürücü yola çıktı', 'Sürücü önceki yolculuğunu bitirdi ve size geliyor'],
     arrivedCar: ['Sürücü geldi', '{car} sizi bekliyor'],
     arrived: ['Sürücü geldi', 'Sürücü sizi bekliyor'],
     started: ['Yolculuk başladı', 'İyi yolculuklar! Yolculuğu uygulamada canlı takip edebilirsiniz'],
@@ -141,14 +145,23 @@ async function build(event, payload, lang = 'az') {
 
   if (event === 'order_status_changed') {
     const st = payload.status;
-    if (st === 'DRIVER_ASSIGNED') {
-      if (!once(orderId, 'assigned')) return null;
+    // Sürücü qəbul edəndə status birbaşa DRIVER_ON_THE_WAY olur (DRIVER_ASSIGNED ayrıca göndərilmir) — əvvəl bu
+    // hal tutulmurdu və tətbiq bağlı olanda "Sürücü tapıldı" bildirişi heç gəlmirdi. Ofis sürücünü dəyişəndə
+    // (reassigned) yeni sürücü üçün yenidən bildirilir.
+    if (st === 'DRIVER_ASSIGNED' || st === 'DRIVER_ON_THE_WAY') {
+      const k = payload.reassigned ? `reassigned:${Math.floor(Date.now() / 30000)}` : 'assigned';
+      if (!once(orderId, k)) return null;
       const { name, car } = await driverLine(await loadOrder(orderId), lang);
       return { ...text(lang, 'assigned', { name, carPart: car ? ` · ${car}` : '' }), type: 'driver_assigned' };
     }
     if (st === 'DRIVER_FINISHING_CURRENT_TRIP' || st === 'QUEUED') {
       if (!once(orderId, 'assigned')) return null;
-      return { ...text(lang, 'queued'), type: 'driver_assigned' };
+      return { ...text(lang, 'queued'), type: 'driver_queued' };
+    }
+    // Növbəli sifariş: sürücü əvvəlki səfəri bitirdi və indi sərnişinə gəlir (əvvəl bu an üçün bildiriş yox idi)
+    if (st === 'DRIVER_HEADING_TO_CUSTOMER') {
+      if (!once(orderId, 'heading')) return null;
+      return { ...text(lang, 'heading'), type: 'driver_heading' };
     }
     if (st === 'DRIVER_ARRIVED') {
       if (!once(orderId, 'arrived')) return null;
