@@ -11,6 +11,8 @@ const { sessionMismatch, sessionMismatchError } = require('../utils/session');
 const mongoose = require('mongoose');
 const { loadOrderInScope } = require('../middleware/adminScope');
 const nearbyPush = require('./nearbyPush');
+const driverRoute = require('../services/driverRoute.service');
+const realtime = require('./emitter');
 
 const LOCATION_MIN_INTERVAL_MS = 400; // eyni soketdən çox sıx konum yeniləməsi atılır
 // Açıq soketin hesab vəziyyəti bu intervalla yoxlanılır (+ təsadüfi 0–30 san, hamısı eyni anda sorğu atmasın)
@@ -210,11 +212,16 @@ function attachWebsocket(httpServer) {
       }
       socket.join(`order:${orderId}`);
       reply({ ok: true, status: order.status });
-      // Müştəri (yenidən) qoşuldu: sürücünün son konumu dərhal — növbəti GPS ölçməsini gözləmədən
+      // Müştəri (yenidən) qoşuldu: sürücünün son konumu və naviqasiya marşrutu dərhal — növbəti GPS ölçməsini gözləmədən
       if (user.role !== 'DRIVER') {
         locationService.lastLocationPayload(order)
           .then((p) => { if (p && socket.connected) socket.emit('driver_location_updated', p); })
           .catch(() => {});
+        if (order.driverId && !['COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED'].includes(order.status)) {
+          driverRoute.load(order._id)
+            .then((r) => { if (r && socket.connected) socket.emit('driver_route_updated', { orderId: order._id, ...r }); })
+            .catch(() => {});
+        }
       }
     }));
 
@@ -232,6 +239,48 @@ function attachWebsocket(httpServer) {
       const d = await hotCache.driverForLocation(user._id);
       await locationService.updateDriverLocation(d, payload);
       if (typeof cb === 'function') cb({ ok: true });
+    }));
+
+    // Sürücünün naviqasiya marşrutu (polyline) — sərnişin xəritəsi tam sürücünün getdiyi xətti göstərir
+    // (bax: services/driverRoute.service.js). Yalnız marşrut dəyişəndə gəlir; ən tez 1.5 san-dən bir.
+    socket.on('driver_route_update', safe(async (payload, cb) => {
+      const reply = typeof cb === 'function' ? cb : () => {};
+      if (user.role !== 'DRIVER') throw Object.assign(new Error('FORBIDDEN'), { code: 'FORBIDDEN', status: 403 });
+      if (tooSoon(socket, 'droute', 1500)) return reply({ ok: true, throttled: true });
+      const orderId = String((payload && payload.orderId) || '');
+      if (!mongoose.isValidObjectId(orderId)) return reply({ error: 'ORDER_NOT_FOUND' });
+      const data = driverRoute.sanitize(payload);
+      if (!data) return reply({ error: 'VALIDATION_ERROR' });
+      const d = await hotCache.driverForLocation(user._id);
+      if (!d || String(d.currentOrderId || '') !== orderId) return reply({ error: 'FORBIDDEN' });
+      const order = await hotCache.orderForLocation(orderId);
+      if (!order || String(order.driverId || '') !== String(d._id) || ['COMPLETED', 'CANCELLED', 'EXPIRED', 'FAILED'].includes(order.status)) {
+        return reply({ error: 'FORBIDDEN' });
+      }
+      const out = { ...data, at: Date.now() };
+      await driverRoute.save(orderId, out);
+      realtime.toCustomerAndOrder(order.customerId, orderId, 'driver_route_updated', { orderId, status: order.status, ...out });
+      return reply({ ok: true });
+    }));
+
+    // Sərnişin ekranı açılanda son marşrutu özü istəyir (join_order-dan gələn hadisə ekran dinləməyə başlamazdan
+    // əvvəl çata bilər). Sahiblik keşdən yoxlanılır (sifariş: hotCache, sərnişin: soketdə saxlanılan id).
+    socket.on('driver_route_get', safe(async (orderId, cb) => {
+      const reply = typeof cb === 'function' ? cb : () => {};
+      if (user.role !== 'CUSTOMER') return reply({ error: 'FORBIDDEN' });
+      if (tooSoon(socket, 'droute_get', 1000)) return reply({ error: 'TOO_MANY_REQUESTS' });
+      const id = String(orderId || '');
+      if (!mongoose.isValidObjectId(id)) return reply({ error: 'ORDER_NOT_FOUND' });
+      if (!socket.data.customerId) {
+        const found = await Customer.findOne({ userId: user._id }).select('_id').lean();
+        socket.data.customerId = found ? found._id : null;
+      }
+      const order = await hotCache.orderForLocation(id);
+      if (!order || !socket.data.customerId || String(order.customerId) !== String(socket.data.customerId)) {
+        return reply({ error: 'FORBIDDEN' });
+      }
+      const r = await driverRoute.load(id);
+      return reply(r ? { ok: true, route: { orderId: id, ...r } } : { ok: true, route: null });
     }));
 
     socket.on('customer_location_update', safe(async (payload, cb) => {
