@@ -5,6 +5,7 @@ const { Driver, Customer, User, Vehicle, City, Rating } = require('../models');
 
 const name = (u) => [u && u.firstName, u && u.lastName].filter(Boolean).join(' ').trim() || (u && u.username) || '';
 
+
 /** driverId → { name, phone, cityId, cityName, plate } */
 async function driverInfoMap(ids) {
   const uniq = [...new Set(ids.filter(Boolean).map(String))];
