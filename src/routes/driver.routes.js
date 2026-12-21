@@ -997,6 +997,14 @@ function pickClusters(items, max = HOTSPOT_MAX_ZONES) {
   return out;
 }
 
+// Svetoforlar (xəritə): bütün aktiv nöqtələr, ETag ilə. Dəyişiklik yoxdursa 304 (gövdəsiz) — tətbiq telefondakı
+// siyahını işlədir. Server siyahını prosesdə 30 san keşləyir (services/trafficLight.service.js).
+router.get('/traffic-lights', async (req, res, next) => {
+  try {
+    await require('../services/trafficLight.service').sendPayload(req, res);
+  } catch (e) { next(e); }
+});
+
 router.get('/hotspot', async (req, res, next) => {
   try {
     const lat = Number(req.query.lat);

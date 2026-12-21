@@ -32,6 +32,7 @@ module.exports = {
   SavedPlace: require('./SavedPlace'),
   ScheduledRide: require('./ScheduledRide'),
   KnownPlace: require('./KnownPlace'),
+  TrafficLight: require('./TrafficLight'),
   StreetLine: require('./StreetLine'),
   IntercityRoute: require('./IntercityRoute'),
   IntercityTrip: require('./IntercityTrip'),
