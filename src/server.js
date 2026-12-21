@@ -92,6 +92,10 @@ app.use('/auth', require('./routes/auth.routes'));
 // Ünvanlar və planlı sifarişlər (ümumi /customers router-indən əvvəl: öz :id yoxlaması var)
 const { placesRouter, scheduledRouter } = require('./routes/customerPlaces.routes');
 app.use('/customers/places', placesRouter);
+// Sponsorlu məkanlar (müştəri xəritəsi) — ümumi /customers və /admin router-lərindən əvvəl
+const sponsored = require('./routes/sponsoredPlaces.routes');
+app.use('/customers/sponsored-places', sponsored.customerRouter);
+app.use('/admin/sponsored-places', sponsored.adminRouter);
 app.use('/customers/scheduled-rides', scheduledRouter);
 // Şəhərlərarası paylaşımlı taksi (müştəri / sürücü / admin) — ümumi router-lərdən əvvəl
 const intercity = require('./routes/intercity.routes');
@@ -200,6 +204,7 @@ async function shutdown(signal) {
     await require('./utils/instances').stop();
     require('./websocket/nearbyPush').stop();
     await require('./services/location.service').stopPersistBatching();
+    await require('./services/sponsoredPlace.service').flush().catch(() => {});
     if (io) await new Promise((resolve) => io.close(resolve));
     if (server.listening) await new Promise((resolve) => server.close(resolve));
     await leaderLock.resignAll();
