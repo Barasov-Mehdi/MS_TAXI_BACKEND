@@ -106,6 +106,11 @@ function clean(body, { partial = false } = {}) {
     out.logoSizeM = num(b.logoSizeM, 'logoSizeM', 0, 60, 0);
     if (out.logoSizeM > 0 && out.logoSizeM < 4) throw new Invalid('logoSizeM', 'Loqo ölçüsü 0 (avtomatik) və ya 4–60 m');
   }
+  if (has('logoAspect')) out.logoAspect = num(b.logoAspect, 'logoAspect', 0.1, 10, 1);
+  if (has('tint')) {
+    out.tint = b.tint === undefined ? 'brand' : String(b.tint);
+    if (!['brand', 'none'].includes(out.tint)) throw new Invalid('tint', 'Bina rəngi: brand və ya none');
+  }
   if (has('address')) out.address = str(b.address, 160);
   if (has('hours')) out.hours = str(b.hours, 200);
   if (has('phone')) out.phone = str(b.phone, 30);
@@ -144,6 +149,8 @@ function toApp(d) {
     rot: d.rotation || 0,
     boost: d.heightBoost == null ? 3 : d.heightBoost,
     size: d.logoSizeM || 0,
+    asp: d.logoAspect || 1,
+    tint: d.tint === 'none' ? 'none' : 'brand',
     addr: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',
@@ -317,6 +324,8 @@ function adminView(d, stat) {
     rotation: d.rotation || 0,
     heightBoost: d.heightBoost == null ? 3 : d.heightBoost,
     logoSizeM: d.logoSizeM || 0,
+    logoAspect: d.logoAspect || 1,
+    tint: d.tint === 'none' ? 'none' : 'brand',
     address: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',

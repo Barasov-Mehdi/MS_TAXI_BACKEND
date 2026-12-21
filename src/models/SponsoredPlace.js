@@ -32,6 +32,8 @@ const sponsoredPlaceSchema = new mongoose.Schema(
     rotation: { type: Number, default: 0, min: 0, max: 359 },
     heightBoost: { type: Number, default: 3, min: 0, max: 30 },
     logoSizeM: { type: Number, default: 0, min: 0, max: 60 }, // 0 — avtomatik (binanın ölçüsünə görə)
+    logoAspect: { type: Number, default: 1, min: 0.1, max: 10 }, // loqonun eni / hündürlüyü (avtomatik ölçü üçün)
+    tint: { type: String, enum: ['brand', 'none'], default: 'brand' }, // bina markanın rəngində və ya xəritədəki kimi
     address: { type: String, default: '', maxlength: 160 },
     hours: { type: String, default: '', maxlength: 200 },
     phone: { type: String, default: '', maxlength: 30 },
