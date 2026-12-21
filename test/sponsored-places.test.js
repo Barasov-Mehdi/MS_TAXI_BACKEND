@@ -3,6 +3,7 @@ const express = require('express');
 const request = require('supertest');
 
 const mockRows = [];
+const mockEmits = [];
 const mockBulk = [];
 let mockNext = 1;
 let mockRole = 'ADMIN';
@@ -11,6 +12,7 @@ jest.mock('../src/middleware/auth', () => ({
   authenticate: (req, res, next) => { req.user = { _id: '650000000000000000000001', role: mockRole }; next(); },
   requireRoles: (...roles) => (req, res, next) => (roles.includes(mockRole) ? next() : res.status(403).json({ success: false })),
 }));
+jest.mock('../src/websocket/emitter', () => ({ toCustomers: (ev, p) => mockEmits.push([ev, p]) }));
 jest.mock('../src/models', () => {
   const match = (r, f) => {
     if (f.active === true && r.active === false) return false;
@@ -79,6 +81,7 @@ const base = () => ({
 beforeEach(() => {
   mockRows.length = 0;
   mockBulk.length = 0;
+  mockEmits.length = 0;
   mockRole = 'ADMIN';
   svc._resetForTests();
 });
@@ -176,4 +179,18 @@ test('səhv məlumat → 400 VALIDATION_ERROR (sahə adı ilə)', async () => {
 test('Bakı günü: UTC 21:00 → növbəti gün', () => {
   expect(svc.dayOf(Date.UTC(2026, 11, 21, 21, 0))).toBe('2026-12-22');
   expect(svc.dayOf(Date.UTC(2026, 11, 21, 19, 59))).toBe('2026-12-21');
+});
+
+test('admin dəyişəndə müştərilərə bir hadisə gedir (ardıcıl redaktələr yığılır)', async () => {
+  jest.useFakeTimers();
+  try {
+    const a = await request(app).post('/admin/sponsored-places').send(base());
+    await request(app).patch(`/admin/sponsored-places/${a.body.data.item._id}`).send({ name: 'Yeni ad' });
+    expect(mockEmits).toHaveLength(0);
+    jest.advanceTimersByTime(svc.BROADCAST_DELAY_MS + 10);
+    expect(mockEmits).toHaveLength(1);
+    expect(mockEmits[0][0]).toBe('sponsored_places_changed');
+  } finally {
+    jest.useRealTimers();
+  }
 });

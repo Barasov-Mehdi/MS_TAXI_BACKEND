@@ -5,6 +5,10 @@
  * hər prosesdə CACHE_MS keşlənir, ETag ilə verilir (dəyişməyibsə 304, gövdəsiz) — svetoforlarla eyni üsul.
  * Müddəti bitən məkan ən gec CACHE_MS sonra siyahıdan avtomatik çıxır.
  *
+ * Admin dəyişəndə: bu prosesin keşi dərhal təmizlənir, açıq müştəri tətbiqlərinə `sponsored_places_changed` isə
+ * BROADCAST_DELAY_MS sonra gedir (o vaxta qədər bütün proseslərin keşi yenilənir; ardıcıl redaktələr bir hadisəyə
+ * yığılır). Tətbiq hadisəni alanda 0–20 san təsadüfi gecikmə ilə yenidən soruşur (hamı eyni saniyədə yox).
+ *
  * Statistika: tətbiq hadisələri (v = göstərildi, t = toxundu, n = "Buraya get") yığıb göndərir. Server onları
  * yaddaşda toplayır və FLUSH_MS-dən bir bulkWrite ($inc, upsert) ilə yazır — hər hadisə üçün ayrıca Mongo sorğusu yoxdur.
  * Yalnız hazırda aktiv məkanların id-ləri qəbul olunur; bir sorğuda ən çox MAX_EVENTS hadisə.
@@ -14,6 +18,7 @@ const mongoose = require('mongoose');
 const { SponsoredPlace, SponsoredPlaceStat } = require('../models');
 
 const CACHE_MS = Number(process.env.SPONSORED_CACHE_MS || 30_000);
+const BROADCAST_DELAY_MS = Number(process.env.SPONSORED_BROADCAST_MS || 35_000);
 const FLUSH_MS = Number(process.env.SPONSORED_FLUSH_MS || 15_000);
 const MAX_ITEMS = 2000;
 const MAX_EVENTS = 100;
@@ -203,6 +208,27 @@ function invalidate() {
   cache = null;
 }
 
+let broadcastTimer = null;
+/** Açıq müştəri tətbiqlərinə xəbər (ardıcıl redaktələr bir hadisəyə yığılır). */
+function scheduleBroadcast() {
+  if (broadcastTimer) return;
+  broadcastTimer = setTimeout(() => {
+    broadcastTimer = null;
+    try {
+      require('../websocket/emitter').toCustomers('sponsored_places_changed', { at: new Date().toISOString() });
+    } catch (_) {
+      /* soket yoxdursa tətbiq növbəti yoxlamada yeniləyəcək */
+    }
+  }, BROADCAST_DELAY_MS);
+  if (broadcastTimer.unref) broadcastTimer.unref();
+}
+
+/** Admin dəyişikliyi: keş təmizlənir + tətbiqlərə xəbər. */
+function changed() {
+  invalidate();
+  scheduleBroadcast();
+}
+
 // ---------------------------------------------------------------- statistika
 
 const FIELD = { v: 'views', t: 'taps', n: 'navs' };
@@ -349,7 +375,7 @@ async function list() {
 async function create(body, userId) {
   const data = clean(body);
   const doc = await SponsoredPlace.create({ ...data, entrance: data.entrance || undefined, footprint: data.footprint || undefined, createdBy: userId || null });
-  invalidate();
+  changed();
   return { item: adminView(doc.toObject()) };
 }
 
@@ -364,28 +390,30 @@ async function update(id, body) {
     doc.set(k, v === null ? undefined : v);
   });
   await doc.save();
-  invalidate();
+  changed();
   return { item: adminView(doc.toObject()) };
 }
 
 async function remove(id) {
   const r = await SponsoredPlace.deleteOne({ _id: id });
   if (!r || !r.deletedCount) return { error: 'NOT_FOUND' };
-  invalidate();
+  changed();
   return { removed: true };
 }
 
 module.exports = {
   Invalid, clean, validPoint, dayOf, toApp,
-  getPayload, sendPayload, invalidate,
+  getPayload, sendPayload, invalidate, changed,
   recordEvents, flush, totals, daily,
   list, create, update, remove,
-  CACHE_MS, MAX_EVENTS,
+  CACHE_MS, MAX_EVENTS, BROADCAST_DELAY_MS,
   _resetForTests: () => {
     cache = null;
     inflight = null;
     pending = new Map();
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
+    if (broadcastTimer) clearTimeout(broadcastTimer);
+    broadcastTimer = null;
   },
 };
