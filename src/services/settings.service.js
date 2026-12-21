@@ -201,6 +201,7 @@ function stopWatch() {
   watchStream = null;
 }
 
+
 async function setSetting(key, value) {
   await SystemSetting.findOneAndUpdate({ key }, { value }, { upsert: true });
   invalidateSettingsCache();
