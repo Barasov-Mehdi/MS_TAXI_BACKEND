@@ -98,6 +98,7 @@ test('doğrulama: rəng, loqo, yer, tarix, kontur', () => {
   expect(ok.location.coordinates).toEqual([49.8671, 40.4093]);
   expect(() => svc.clean({ ...base(), tint: 'qırmızı' })).toThrow(/Bina rəngi/);
   expect(svc.clean({ ...base(), tint: 'none', logoAspect: 3.5 })).toMatchObject({ tint: 'none', logoAspect: 3.5 });
+  expect(svc.clean({ ...base(), showRoof: false, showPin: 0 })).toMatchObject({ showRoof: false, showPin: false, showSign: true });
 });
 
 test('admin: yaradır, siyahıda status = running; müştəriyə daxili qeyd getmir', async () => {
@@ -110,7 +111,7 @@ test('admin: yaradır, siyahıda status = running; müştəriyə daxili qeyd get
   const c = await request(app).get('/customers/sponsored-places');
   expect(c.status).toBe(200);
   const item = c.body.data.items[0];
-  expect(item).toMatchObject({ name: 'Kontakt Home', color: '#E6194B', lat: 40.4093, lng: 49.8671, addr: 'Nizami küç. 10', tint: 'brand', asp: 1 });
+  expect(item).toMatchObject({ name: 'Kontakt Home', color: '#E6194B', lat: 40.4093, lng: 49.8671, addr: 'Nizami küç. 10', tint: 'brand', asp: 1, show: { roof: true, sign: true, pin: true } });
   expect(JSON.stringify(c.body)).not.toContain('müqavilə');
 });
 

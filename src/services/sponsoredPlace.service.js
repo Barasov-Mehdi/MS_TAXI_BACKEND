@@ -116,6 +116,9 @@ function clean(body, { partial = false } = {}) {
     out.tint = b.tint === undefined ? 'brand' : String(b.tint);
     if (!['brand', 'none'].includes(out.tint)) throw new Invalid('tint', 'Bina rəngi: brand və ya none');
   }
+  for (const k of ['showRoof', 'showSign', 'showPin']) {
+    if (has(k)) out[k] = b[k] === undefined ? true : !!b[k];
+  }
   if (has('address')) out.address = str(b.address, 160);
   if (has('hours')) out.hours = str(b.hours, 200);
   if (has('phone')) out.phone = str(b.phone, 30);
@@ -156,6 +159,7 @@ function toApp(d) {
     size: d.logoSizeM || 0,
     asp: d.logoAspect || 1,
     tint: d.tint === 'none' ? 'none' : 'brand',
+    show: { roof: d.showRoof !== false, sign: d.showSign !== false, pin: d.showPin !== false },
     addr: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',
@@ -352,6 +356,9 @@ function adminView(d, stat) {
     logoSizeM: d.logoSizeM || 0,
     logoAspect: d.logoAspect || 1,
     tint: d.tint === 'none' ? 'none' : 'brand',
+    showRoof: d.showRoof !== false,
+    showSign: d.showSign !== false,
+    showPin: d.showPin !== false,
     address: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',
