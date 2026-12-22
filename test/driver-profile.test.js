@@ -110,7 +110,9 @@ test('delete-request: sürücü öz hesabının silinməsini istəyir və oflayn
   const doc = mockModels.DriverDeleteRequest.create.mock.calls[0][0];
   expect(doc.selfRequested).toBe(true);
   expect(doc.driverPhone).toBe('+994501112233');
-  expect(mockModels.Driver.updateOne).toHaveBeenCalledWith({ _id: DRV }, { $set: { isOnline: false, onlineSince: null } });
+  expect(mockModels.Driver.updateOne).toHaveBeenCalledWith({ _id: DRV }, {
+    $set: { isOnline: false, onlineSince: null, connectionLostAt: null, autoOfflineAt: null, offlineReason: 'DELETE_REQUEST' },
+  });
 });
 
 test('delete-request: aktiv sifariş varsa olmaz', async () => {
