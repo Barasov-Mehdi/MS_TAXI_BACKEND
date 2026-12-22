@@ -94,6 +94,11 @@ const pickKind = () => { let x = Math.random(); for (const [k, w] of mix) { x -=
 
 const pct = (arr, p) => { if (!arr.length) return 0; const s = [...arr].sort((a, b) => a - b); return Math.round(s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))]); };
 
+// Test maşınının özü donubsa zaman aşımları xəritə serverinin deyil
+let freezeMaxMs = 0;
+let freezeAt = Date.now();
+setInterval(() => { const now = Date.now(); const late = now - freezeAt - 500; freezeAt = now; if (late > 1000) freezeMaxMs = Math.max(freezeMaxMs, late); }, 500).unref();
+
 async function one(kind, stat) {
   const { url, key } = KINDS[kind]();
   const t = performance.now();
@@ -112,11 +117,12 @@ async function one(kind, stat) {
     s.n++; s.err++;
     const code = e && e.name === 'TimeoutError' ? 'TIMEOUT' : 'NETWORK';
     stat.errors[`${kind}:${code}`] = (stat.errors[`${kind}:${code}`] || 0) + 1;
+    if (stat.badMin) { const m = new Date().toISOString().slice(11, 16); stat.badMin[m] = (stat.badMin[m] || 0) + 1; }
   }
 }
 
 async function runStep(rps) {
-  const stat = { kinds: {}, errors: {}, unauthorized: 0, dropped: 0 };
+  const stat = { kinds: {}, errors: {}, badMin: {}, unauthorized: 0, dropped: 0 };
   let inflight = 0;
   const jobs = new Set();
   const t0 = Date.now();
@@ -147,7 +153,7 @@ async function runStep(rps) {
     p50: pct(lat, 50), p95: pct(lat, 95), p99: pct(lat, 99), dropped: stat.dropped,
     mbPerSec: +(all.reduce((a, s) => a + s.bytes, 0) / elapsed / 1e6).toFixed(2),
     kinds: Object.fromEntries(Object.entries(stat.kinds).map(([k, s]) => [k, { n: s.n, err: s.err, p50: pct(s.lat, 50), p95: pct(s.lat, 95), p99: pct(s.lat, 99) }])),
-    errors: stat.errors, unauthorized: stat.unauthorized,
+    errors: stat.errors, badMin: stat.badMin, testFreezeMs: freezeMaxMs, unauthorized: stat.unauthorized,
   };
   out.pass = out.errPct <= FAIL_ERR_PCT && out.p95 <= FAIL_P95_MS && !stat.unauthorized;
   return out;

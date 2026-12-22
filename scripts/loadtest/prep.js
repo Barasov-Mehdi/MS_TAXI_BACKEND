@@ -22,7 +22,9 @@ const N = Number(process.argv[2]);
   const db = c.db();
   const now = new Date();
   await db.collection('drivers').updateMany({}, { $set: { isOnline: false, currentOrderId: null, queuedOrderIds: [], offerOrderId: null, offerLockUntil: null } });
-  const ids = acc.drivers.slice(0, N).map((d) => new ObjectId(d.id));
+  // PREP_ONLINE=0: sürücülər özləri qoşulanda onlayn olur (load.js). Əks halda uzun ramp-da hələ qoşulmamış minlərlə
+  // sürücü "bağlantısı itib" sayılırdı — real həyatda olmayan süni kütləvi kəsinti.
+  const ids = process.env.PREP_ONLINE === '0' ? [] : acc.drivers.slice(0, N).map((d) => new ObjectId(d.id));
   await db.collection('drivers').updateMany({ userId: { $in: ids } }, { $set: { isOnline: true, onlineSince: now, locationUpdatedAt: now, locationFixAt: now, 'locationMeta.timestamp': new Date(now - 60000) } });
   for (const col of ['orders', 'orderstatushistories', 'tripearnings', 'wallettransactions', 'auditlogs']) await db.collection(col).deleteMany({});
   await c.close();

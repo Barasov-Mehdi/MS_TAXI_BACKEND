@@ -67,7 +67,16 @@ async function tick() {
   running = true;
   try {
     const list = [...rooms.entries()];
+    // Çox xana olanda iş dövrün ~60%-inə bərabər yayılır: əvvəl hamısı ardıcıl, fasiləsiz hesablanırdı və hər 10 san-dən
+    // bir CPU sıçrayışı sifariş sorğularını da gözlədirdi. Az xanada (≤ 2 dəstə) fasilə yoxdur.
+    const batches = Math.ceil(list.length / BATCH);
+    const pause = batches > 2 ? Math.min(500, Math.floor((PUSH_MS * 0.6) / batches)) : 0;
     for (let i = 0; i < list.length; i += BATCH) {
+      if (i && pause) {
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((r) => { setTimeout(r, pause).unref(); });
+        if (!timer) break; // server dayanır
+      }
       // eslint-disable-next-line no-await-in-loop
       await Promise.all(list.slice(i, i + BATCH).map(([room, entry]) => pushRoom(room, entry).catch(() => {})));
     }

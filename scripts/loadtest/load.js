@@ -79,7 +79,14 @@ const counters = {
   rejected: 0, ignored: 0, wentOnline: 0, onlineFail: 0, sweptOffline: 0, cancelledByCustomer: 0, completed: 0, orderCreateFail: 0, noCustomer: 0, sockErr: 0, disconnects: 0,
 };
 let window = { reqs: 0, errors: 0, completed: 0, created: 0 };
+// Birləşdirilə bilən histoqram (addım 5%): bütün generatorların HƏQİQİ ümumi p95-i hesablana bilsin
+const hist = {};
+const slowAt = {}; // 5 san-dən uzun sorğular: vaxt (10 san-lik pəncərə) -> say
 const rec = (name, ms) => {
+  const hb = Math.floor(Math.log(Math.max(0, ms) + 1) / Math.log(1.05));
+  const hh = hist[name] || (hist[name] = {});
+  hh[hb] = (hh[hb] || 0) + 1;
+  if (ms > 5000 && !name.startsWith('sifariş →')) { const w = Math.floor(Date.now() / 10000); slowAt[w] = (slowAt[w] || 0) + 1; }
   const m = lat[name] || (lat[name] = { n: 0, arr: [] });
   m.n += 1;
   if (m.arr.length < RESERVOIR) m.arr.push(ms);
@@ -123,6 +130,18 @@ function genCpu() {
   genCpuAt = now;
   return pct;
 }
+
+// Generator prosesinin donması (yaddaş dolub swap-a düşəndə): taymer nə qədər gecikdi. Sorğular 15 san-də kəsilir —
+// donma varsa ölçülən gecikmə serverin deyil, yük maşınınındır.
+let freezeMaxMs = 0;
+let freezeTotalMs = 0;
+let freezeAt = Date.now();
+setInterval(() => {
+  const now = Date.now();
+  const late = now - freezeAt - 500;
+  freezeAt = now;
+  if (late > 1000) { freezeMaxMs = Math.max(freezeMaxMs, late); freezeTotalMs += late; }
+}, 500).unref();
 
 function connect(token, base = API, priority = false) {
   const query = { p: priority ? '1' : '0' };
@@ -352,11 +371,13 @@ function pct(a, p) { if (!a.length) return null; const s = [...a].sort((x, y) =>
   }
   healthProbe();
   const monitors = await makeMonitors();
-  for (const k of Object.keys(lat)) delete lat[k];
+  for (const k of Object.keys(lat)) { delete lat[k]; delete hist[k]; }
+  for (const k of Object.keys(slowAt)) delete slowAt[k];
+  freezeMaxMs = 0; freezeTotalMs = 0;
   const t0 = Date.now();
   // Zaman xətti: uzun testdə sabitlik (gecikmə / xəta / tamamlanma trendləri, yük generatorunun yaddaşı)
   const tl = setInterval(async () => {
-    const row = { t: Math.round((Date.now() - t0) / 1000), rps: +(window.reqs / TIMELINE_S).toFixed(1), errPerSec: +(window.errors / TIMELINE_S).toFixed(2), created: window.created, completed: window.completed, connectedDrivers: drivers.filter((d) => d.s && d.s.connected).length, genHeapMB: Math.round(process.memoryUsage().heapUsed / 1e6), genCpuPct: genCpu() };
+    const row = { t: Math.round((Date.now() - t0) / 1000), rps: +(window.reqs / TIMELINE_S).toFixed(1), errPerSec: +(window.errors / TIMELINE_S).toFixed(2), created: window.created, completed: window.completed, connectedDrivers: drivers.filter((d) => d.s && d.s.connected).length, genHeapMB: Math.round(process.memoryUsage().heapUsed / 1e6), genRssMB: Math.round(process.memoryUsage().rss / 1e6), genFreezeMaxMs: freezeMaxMs, genCpuPct: genCpu() };
     const h = lat['GET /health (event loop)'];
     if (h && h.arr.length) row.healthP95 = Math.round(pct(h.arr.slice(-60), 95));
     window = { reqs: 0, errors: 0, completed: 0, created: 0 };
@@ -390,6 +411,9 @@ function pct(a, p) { if (!a.length) return null; const s = [...a].sort((x, y) =>
     errorRatePct: +((100 * Object.values(errs).reduce((x, y) => x + y, 0)) / Math.max(1, Object.values(lat).reduce((x, m) => x + m.n, 0))).toFixed(2),
     errors: errs,
     latencyMs: summary,
+    hist,
+    slowAt,
+    generator: { freezeMaxMs, freezeTotalMs, rssMb: Math.round(process.memoryUsage().rss / 1e6) },
   };
   console.log(JSON.stringify(result));
   for (const d of drivers) d.s && d.s.close();

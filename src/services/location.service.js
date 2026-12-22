@@ -441,6 +441,12 @@ async function driverHeartbeat(driver) {
   }
 }
 
+// Yerində duran müştərinin eyni konumu hər ~30 san-dən bir (2dsphere indeksi ilə birlikdə) yenidən yazılırdı: 25 000 açıq
+// tətbiqdə saniyədə ~800 lazımsız yazı. Konum 100 m-dən az dəyişibsə 2 dəqiqədə bir yazılır.
+const CUSTOMER_PERSIST_MS = 2 * 60_000;
+const CUSTOMER_MOVE_M = 100;
+const customerSaved = new Map(); // customerId -> { at, lat, lng }
+
 async function updateCustomerLocation(customer, payload) {
   if (!customer) throw new AppError('PROFILE_NOT_FOUND', 'Customer profile not found', 403);
   const { latitude, longitude } = parseCoordinates(payload);
@@ -448,7 +454,15 @@ async function updateCustomerLocation(customer, payload) {
   const locationUpdatedAt = new Date();
   // Atomik yeniləmə: tam sənədi save() etmirik (həm daha yüngül, həm də paralel dəyişikliklərin üstünə yazmır).
   // customer həm mongoose sənədi (REST), həm də lean obyekt (soket) ola bilər.
-  await boundedWrite(Customer.updateOne({ _id: customer._id }, { $set: { location, locationUpdatedAt } }));
+  const key = String(customer._id);
+  const saved = customerSaved.get(key);
+  if (!saved || locationUpdatedAt - saved.at >= CUSTOMER_PERSIST_MS || haversineMeters(saved.lat, saved.lng, latitude, longitude) >= CUSTOMER_MOVE_M) {
+    // Yazı atılıbsa (limit / vaxt) növbəti konumda yenidən cəhd olunur
+    if (await boundedWrite(Customer.updateOne({ _id: customer._id }, { $set: { location, locationUpdatedAt } }))) {
+      if (customerSaved.size > 100_000) customerSaved.clear();
+      customerSaved.set(key, { at: locationUpdatedAt.getTime(), lat: latitude, lng: longitude });
+    }
+  }
   customer.location = location;
   customer.locationUpdatedAt = locationUpdatedAt;
   return customer;
@@ -530,31 +544,39 @@ async function findNearbyDrivers(args = {}) {
 async function findNearbyDriversLive(lat, lng, radius, withBusy) {
   const want = withBusy ? NEARBY_MAX_RESULTS_WITH_BUSY : NEARBY_MAX_RESULTS;
   const hits = await live.search(lng, lat, radius, want * 4);
-  if (!hits.length) return [];
   const cutoff = Date.now() - NEARBY_MAX_AGE_MS;
-  const liveMap = await live.getMany(hits.map((h) => h.id));
-  const fresh = hits.filter((h) => {
-    const l = liveMap.get(h.id);
-    return l && l.updatedAt != null && l.updatedAt >= cutoff && (l.fixAt == null || l.fixAt >= cutoff);
-  });
-  if (!fresh.length) return [];
-  const q = { _id: { $in: fresh.map((h) => h.id) }, isOnline: true, connectionLostAt: null, isActive: true, isVerified: true, deletedAt: null };
-  if (!withBusy) q.currentOrderId = null;
-  const rows = await Driver.find(q).select('_id currentOrderId').lean();
-  const byId = new Map(rows.map((r) => [String(r._id), r]));
-  return fresh
-    .filter((h) => byId.has(h.id))
-    .slice(0, want)
-    .map((h) => {
+  const out = [];
+  // Namizədlər məsafəyə görə sıralıdır: əvvəl ən yaxın hissə yoxlanılır, qalanı yalnız siyahı dolmayanda oxunur.
+  // Əvvəl hər xana üçün 48–80 namizədin hamısı Redis + Mongo-dan oxunurdu, istifadə olunan isə 12–20 idi (yük testində
+  // Mongo vaxtının ən böyük hissəsi). Nəticə eynidir.
+  const first = Math.ceil(want * 1.5);
+  for (let from = 0; from < hits.length && out.length < want; from = from ? hits.length : first) {
+    const part = hits.slice(from, from ? hits.length : first);
+    // eslint-disable-next-line no-await-in-loop
+    const liveMap = await live.getMany(part.map((h) => h.id));
+    const fresh = part.filter((h) => {
       const l = liveMap.get(h.id);
-      return {
+      return l && l.updatedAt != null && l.updatedAt >= cutoff && (l.fixAt == null || l.fixAt >= cutoff);
+    });
+    if (!fresh.length) continue;
+    const q = { _id: { $in: fresh.map((h) => h.id) }, isOnline: true, connectionLostAt: null, isActive: true, isVerified: true, deletedAt: null };
+    if (!withBusy) q.currentOrderId = null;
+    // eslint-disable-next-line no-await-in-loop
+    const rows = await Driver.find(q).select('_id currentOrderId').lean();
+    const byId = new Map(rows.map((r) => [String(r._id), r]));
+    fresh.forEach((h) => {
+      if (out.length >= want || !byId.has(h.id)) return;
+      const l = liveMap.get(h.id);
+      out.push({
         id: publicDriverId(h.id),
         latitude: l.lat,
         longitude: l.lng,
         heading: l.heading,
         busy: !!byId.get(h.id).currentOrderId,
-      };
+      });
     });
+  }
+  return out;
 }
 
 async function findNearbyDriversUncached({ latitude, longitude, radiusM, includeBusy } = {}) {

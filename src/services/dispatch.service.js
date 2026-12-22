@@ -546,6 +546,17 @@ async function withoutAlive(ids, cutoffMs) {
   }
 }
 
+const ADMIN_LOST_PER_SEC = 100;
+/** Admin paneli xəbərdar edilir; çox sürücüdə tədricən (göndərilən an bazadakı cari vəziyyət oxunur). */
+function notifyAdminLost(ids) {
+  for (let i = 0; i < ids.length; i += ADMIN_LOST_PER_SEC) {
+    const part = ids.slice(i, i + ADMIN_LOST_PER_SEC);
+    const send = () => part.forEach((id) => adminFeed.driverChanged(id, 'connection_lost'));
+    if (i === 0) send();
+    else setTimeout(send, (i / ADMIN_LOST_PER_SEC) * 1000).unref();
+  }
+}
+
 async function markConnectionLost(cutoff, now) {
   // locationUpdatedAt = null: heç vaxt siqnal göndərməyib. Əvvəl belə sürücü süpürgəyə düşmürdü və tətbiq bağlansa da
   // həmişəlik "onlayn" qalırdı; onun üçün ölçü sessiyanın açıldığı vaxtdır.
@@ -565,11 +576,18 @@ async function markConnectionLost(cutoff, now) {
   // Filtr təkrar yoxlanılır: arada siqnal gəlibsə bu sürücüyə toxunulmur
   await Driver.updateMany({ ...filter, _id: { $in: ids } }, { $set: { connectionLostAt: now } });
   console.log(`[presence] bağlantı itdi (${ids.length}): ${ids.slice(0, 20).map(String).join(', ')}${ids.length > 20 ? ' …' : ''}`);
-  for (const id of ids) {
-    adminFeed.driverChanged(id, 'connection_lost');
+  // Kütləvi kəsinti (operator / region): minlərlə sürücü eyni anda itir. Əvvəl hər biri üçün ayrıca sorğular lider
+  // serveri ~45 san 90% CPU-da saxlayırdı (ölçülüb: 18 750 sürücü). İndi yalnız üzərində təklif olanlar emal edilir.
+  const offered = await Order.find({ status: OrderStatus.SEARCHING_DRIVER, currentOfferDriverId: { $ne: null } })
+    .select('currentOfferDriverId')
+    .lean();
+  const lostSet = new Set(ids.map(String));
+  const affected = [...new Set(offered.map((o) => String(o.currentOfferDriverId)))].filter((id) => lostSet.has(id));
+  for (const id of affected) {
     // eslint-disable-next-line no-await-in-loop
     await advanceOffersOfDriver(id, 'DRIVER_OFFLINE').catch((e) => logError('stale advance failed', e));
   }
+  notifyAdminLost(ids);
   return ids.length;
 }
 

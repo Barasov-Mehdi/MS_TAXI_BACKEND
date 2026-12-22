@@ -65,6 +65,21 @@ async function saveResults(table) {
     console.log(`!! Nəticə Redis-ə yazılmadı: ${e && e.message}`);
   }
 }
+const FREEZE_LIMIT_MS = Number(process.env.FREEZE_LIMIT_MS || 3000);
+/** Bu prosesin və uşaqlarının (generatorlar) yaddaşı: RSS və swap, MB (Linux /proc). */
+function memNow() {
+  const out = { rss: 0, swap: 0 };
+  const walk = (pid) => {
+    try {
+      const s = fs.readFileSync(`/proc/${pid}/status`, 'utf8');
+      const g = (k) => Number((new RegExp(`^${k}:\\s+(\\d+)`, 'm').exec(s) || [])[1] || 0) / 1024;
+      out.rss += g('VmRSS'); out.swap += g('VmSwap');
+      fs.readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean).forEach(walk);
+    } catch (_) { /* proses bitib */ }
+  };
+  walk(process.pid);
+  return { rss: Math.round(out.rss), swap: Math.round(out.swap) };
+}
 const PER_GEN = Number(process.env.PER_GEN || 2000); // bir generator prosesi neçə virtual telefon
 const PER_MACHINE = PER_MACHINE_ENV; // bir maşın (1 GB) üçün təhlükəsiz hədd (ölçülüb: 7 000 keçdi, 8 000-də yük maşını yaddaşı doldu)
 let rc = null;
@@ -135,12 +150,14 @@ function run(cmd, args, env, outFile) {
   const LOAD_MACHINES = SHARDS > 1 ? SHARDS - 1 : 1;
   const gensFor = (s) => Number(process.env.GENS) || Math.max(LOAD_MACHINES, Math.ceil((s.d + s.c) / (SHARDS > 1 ? PER_GEN : 2500)));
   const needD = Math.max(1000, ...plan.map((s) => s.d));
-  // Hər generator (load.js) öz payında: açıq müştəri + ceil(öz sifariş sürəti × 283) + 50 hesab tələb edir.
+  // Hər generator (load.js) öz payında: açıq müştəri + ceil(öz sifariş sürəti × (TRIP_S + 263)) + 50 hesab tələb edir.
+  // TRIP_S (səfər müddəti) nəzərə alınır: əvvəl sabit 20 san idi və uzun səfərli testdə (TRIP_S=1200) hesab çatmadığı üçün
+  // generatorlar heç başlamırdı.
   // AUDIT (Dekabr 2026): əvvəl ehtiyat sabit +1000 idi; 23 generatorda 23 × 50 = 1150 > 1000 olduğu üçün
   // hər generator ~6 hesab əskik görüb başlamırdı (D20000-C25000: 0 yük, yalançı FAIL).
   const needC = Math.max(2000, ...plan.map((s) => {
     const g = gensFor(s);
-    const perGenOrders = Math.ceil((s.rate / g) * (20 + 3 + 260)) + 50;
+    const perGenOrders = Math.ceil((s.rate / g) * (Number(baseEnv.TRIP_S) + Number(baseEnv.PICKUP_S || 3) + 260)) + 50;
     return s.c + g * (perGenOrders + 20) + 1000;
   }));
 
@@ -189,7 +206,7 @@ function run(cmd, args, env, outFile) {
     console.log(`\n== KADEME ${label}: ${perD * gens} sürücü + ${perC * gens} sərnişin, ${st.rate}/san sifariş, ${DURATION} san, ${gens} generator`);
 
     if (MAIN) {
-      if (await run('node', ['scripts/loadtest/prep.js', String(perD * gens)], baseEnv)) die('prep alınmadı');
+      if (await run('node', ['scripts/loadtest/prep.js', String(perD * gens)], { ...baseEnv, PREP_ONLINE: '0' })) die('prep alınmadı');
       await new Promise((r) => setTimeout(r, 5000));
     }
     if (SHARDS > 1) {
@@ -209,6 +226,18 @@ function run(cmd, args, env, outFile) {
 
     const stepEnv = { ...baseEnv, DURATION: String(DURATION), RAMP_S: ramp };
     const capFile = path.join(resDir, `cap-${label}.json`);
+    // Yük maşınının vəziyyəti (yaddaş + swap) hər 10 san Redis-ə: maşın ölsə belə son ölçü qalır
+    let beat = null;
+    if (SHARDS > 1 && !MAIN) {
+      const c = await coord();
+      let peak = 0; let swapPeak = 0;
+      beat = setInterval(() => {
+        const m = memNow();
+        peak = Math.max(peak, m.rss); swapPeak = Math.max(swapPeak, m.swap);
+        c.hSet(K(`hb:${label}`), String(SHARD), JSON.stringify({ t: Date.now(), rss: m.rss, peak, swapPeak, dyno: process.env.DYNO })).catch(() => {});
+      }, 10000);
+      await c.expire(K(`hb:${label}`), 3 * 3600).catch(() => {});
+    }
     const jobs = MAIN ? [run('node', ['scripts/loadtest/capmon.js'], stepEnv, capFile)] : [];
     const genFiles = [];
     for (const g of mine) {
@@ -221,6 +250,9 @@ function run(cmd, args, env, outFile) {
       }, gf));
     }
     await Promise.all(jobs);
+    if (beat) clearInterval(beat);
+    let missing = 0;
+    const machineNotes = [];
 
     if (SHARDS > 1) {
       const c = await coord();
@@ -244,7 +276,11 @@ function run(cmd, args, env, outFile) {
       const until = Date.now() + 10 * 60 * 1000;
       while (Date.now() < until && (await c.lLen(K(`res:${label}`))) < gens) await new Promise((r) => setTimeout(r, 2000));
       const items = (await c.lRange(K(`res:${label}`), 0, -1)).map((x) => JSON.parse(x));
-      if (items.length < gens) console.log(`!! ${gens} generatordan ${items.length} nəticə gəldi (bəzi maşınlar dayanıb?)`);
+      missing = Math.max(0, gens - items.length);
+      if (missing) console.log(`!! ${gens} generatordan ${items.length} nəticə gəldi (bəzi maşınlar dayanıb?)`);
+      const hb = Object.entries(await c.hGetAll(K(`hb:${label}`))).map(([s, v]) => ({ s: Number(s), ...JSON.parse(v) }));
+      const newest = Math.max(0, ...hb.map((h) => h.t));
+      hb.sort((a, b) => a.s - b.s).forEach((h) => machineNotes.push(`maşın ${h.s} (${h.dyno || '?'}): yaddaş pik ${h.peak} MB, swap pik ${h.swapPeak} MB${newest - h.t > 60000 ? ` — ${Math.round((newest - h.t) / 1000)} san ƏVVƏL DAYANIB` : ''}`));
       genFiles.length = 0;
       for (const it of items) {
         const gf = path.join(resDir, it.name);
@@ -274,6 +310,20 @@ function run(cmd, args, env, outFile) {
           if (r.genCpuPct > genCpuMax) genCpuMax = r.genCpuPct;
         }
       } catch (_) { /* yox */ }
+    }
+    // Yük maşını donubsa və ya ölübsə nəticə serveri ölçmür (sorğular 15 san-də kəsilir, donmuş proses 90 san "gecikmə" yazır)
+    let freezeMs = 0; let rssMax = 0;
+    for (const gf of genFiles) {
+      try { const g = JSON.parse(fs.readFileSync(gf, 'utf8')).generator; if (g) { freezeMs = Math.max(freezeMs, g.freezeMaxMs); rssMax = Math.max(rssMax, g.rssMb); } } catch (_) { /* yox */ }
+    }
+    const gLine = `Yük maşınları: itən generator ${missing}, ən uzun donma ${freezeMs} ms, bir generatorun yaddaşı maks ${rssMax} MB\n${machineNotes.map((x) => `  ${x}\n`).join('')}`;
+    process.stdout.write(gLine);
+    mergeTexts.push(gLine);
+    if (missing || freezeMs > FREEZE_LIMIT_MS) {
+      verdict = 'INVALID';
+      const why = `!! NƏTİCƏ ETİBARSIZDIR: ${missing ? `${missing} generator itib` : `yük maşını ${freezeMs} ms donub`} — bu, serverin nəticəsi deyil. Maşın sayını artırın.\n`;
+      process.stdout.write(why);
+      mergeTexts.push(why);
     }
     if (genCpuMax >= GEN_CPU_LIMIT && verdict !== 'PASS') {
       verdict = 'INVALID';

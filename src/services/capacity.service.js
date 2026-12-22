@@ -29,6 +29,7 @@ let timer = null;
 let last = null; // bu prosesin son ölçüsü
 let prevCpu = null;
 let prevAt = 0;
+let prevWait = null;
 let loop = null;
 
 function redisReady() {
@@ -48,6 +49,37 @@ function countSockets() {
   return out;
 }
 
+/** Əsas axının CPU növbəsində gözlədiyi vaxt (ns). Paylaşılan dyno-da qonşular CPU-nu tutanda artır; yalnız Linux. */
+function cpuWaitNs() {
+  try { return Number(require('fs').readFileSync('/proc/self/schedstat', 'utf8').split(' ')[1]); } catch (_) { return null; }
+}
+
+// Uzun donmalar (>= 1 san) səbəbi ilə: event loop p95 bir dəfəlik 10 san-lik donmanı göstərmir.
+//   cpuMs  ≈ donma müddəti → prosesin öz işi (ağır kod / GC)
+//   waitMs ≈ donma müddəti → CPU verilməyib (paylaşılan dyno-da qonşular)
+//   ikisi də azdırsa       → proses dayandırılıb və ya disk / swap gözləyib
+const FREEZE_MIN_MS = 1000;
+const TICK_MS = 500;
+const freezes = []; // son 20: { at, ms, cpuMs, waitMs }
+let freezeTimer = null;
+function watchFreezes() {
+  let at = performance.now();
+  let cpu = process.cpuUsage();
+  let wait = cpuWaitNs();
+  freezeTimer = setInterval(() => {
+    const now = performance.now();
+    const late = now - at - TICK_MS;
+    const c = process.cpuUsage();
+    const w = cpuWaitNs();
+    if (late >= FREEZE_MIN_MS) {
+      freezes.push({ at: Date.now(), ms: Math.round(late), cpuMs: Math.round((c.user + c.system - cpu.user - cpu.system) / 1000), waitMs: w != null && wait != null ? Math.round((w - wait) / 1e6) : null });
+      if (freezes.length > 20) freezes.shift();
+    }
+    at = now; cpu = c; wait = w;
+  }, TICK_MS);
+  if (freezeTimer.unref) freezeTimer.unref();
+}
+
 function sample() {
   const now = Date.now();
   const cpu = process.cpuUsage();
@@ -56,6 +88,9 @@ function sample() {
     const used = (cpu.user - prevCpu.user) + (cpu.system - prevCpu.system); // mikrosaniyə
     cpuPct = Math.round((used / ((now - prevAt) * 1000)) * 1000) / 10;
   }
+  const wait = cpuWaitNs();
+  const cpuWaitPct = wait != null && prevWait != null && now > prevAt ? Math.round((wait - prevWait) / ((now - prevAt) * 1e4)) : null;
+  prevWait = wait;
   prevCpu = cpu;
   prevAt = now;
   let loopP95 = 0;
@@ -71,7 +106,9 @@ function sample() {
     at: now,
     uptimeSec: Math.round(process.uptime()),
     cpuPct,
+    cpuWaitPct,
     loopP95Ms: loopP95,
+    freezes: freezes.slice(),
     rssMb: Math.round(process.memoryUsage().rss / 1048576),
     sockets,
     overload: require('../utils/overload').stats(),
@@ -97,6 +134,7 @@ function start(io) {
     loop = monitorEventLoopDelay({ resolution: 20 });
     loop.enable();
   } catch (_) { loop = null; }
+  watchFreezes();
   sample();
   // Bütün Redis serverlərinə əmr bağlantısını əvvəlcədən aç (kapasite ekranı hər birini yoxlayır)
   redis.distinctTargets().forEach((t) => redis.getClient(t.purposes[0]));
@@ -107,6 +145,8 @@ function start(io) {
 async function stop() {
   if (timer) clearInterval(timer);
   timer = null;
+  if (freezeTimer) clearInterval(freezeTimer);
+  freezeTimer = null;
   if (loop) loop.disable();
   if (redisReady() && last) {
     try { await redis.getClient().sendCommand(['HDEL', KEY, last.id]); } catch (_) { /* */ }

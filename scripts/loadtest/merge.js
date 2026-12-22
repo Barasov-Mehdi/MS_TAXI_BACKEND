@@ -28,12 +28,26 @@ const counters = {};
 gens.forEach((g) => Object.keys(g.counters || {}).forEach((k) => { counters[k] = sum(k); }));
 const errors = {};
 gens.forEach((g) => Object.entries(g.errors || {}).forEach(([k, v]) => { errors[k] = (errors[k] || 0) + v; }));
-// Gecikmə: generatorlar arası ən pisi (temkinli) — faizlər birləşdirilə bilməz
-const latency = {};
+// Ən pis generatorun faizləri. 23 generatorda hər birində cəmi ~150 sifariş var: "ən pis p95" ümumi p95 DEYİL.
+const worst = {};
 gens.forEach((g) => Object.entries(g.latencyMs || {}).forEach(([k, v]) => {
-  const a = latency[k] || { n: 0, p50: 0, p95: 0, p99: 0, max: 0 };
-  latency[k] = { n: a.n + v.n, p50: Math.max(a.p50, v.p50), p95: Math.max(a.p95, v.p95), p99: Math.max(a.p99, v.p99), max: Math.max(a.max, v.max) };
+  const a = worst[k] || { n: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+  worst[k] = { n: a.n + v.n, p50: Math.max(a.p50, v.p50), p95: Math.max(a.p95, v.p95), p99: Math.max(a.p99, v.p99), max: Math.max(a.max, v.max) };
 }));
+
+// Ümumi faizlər: histoqramlar toplanır (dəqiqlik 5%). Köhnə generator nəticəsində histoqram yoxdursa ən pisi götürülür.
+const latency = {};
+Object.keys(worst).forEach((k) => {
+  if (!gens.every((g) => !(g.latencyMs || {})[k] || (g.hist || {})[k])) { latency[k] = worst[k]; return; }
+  const h = {};
+  gens.forEach((g) => Object.entries((g.hist || {})[k] || {}).forEach(([b, n]) => { h[b] = (h[b] || 0) + n; }));
+  const bs = Object.keys(h).map(Number).sort((a, b) => a - b);
+  const total = bs.reduce((a, b) => a + h[b], 0);
+  const at = (p) => { let c = 0; for (const b of bs) { c += h[b]; if (c > (p / 100) * total) return Math.round(1.05 ** (b + 1) - 1); } return worst[k].max; };
+  latency[k] = { n: total, p50: at(50), p95: at(95), p99: at(99), max: worst[k].max, worstGenP95: worst[k].p95 };
+});
+const slow = {};
+gens.forEach((g) => Object.entries(g.slowAt || {}).forEach(([w, n]) => { slow[w] = (slow[w] || 0) + n; }));
 
 const cfg = gens[0].config || {};
 const drivers = gens.reduce((a, g) => a + ((g.config && g.config.DRIVERS) || 0), 0);
@@ -105,6 +119,13 @@ if (cap) {
     if (d.searchingTimeline) console.log(`Axtarışda olan sifarişlər (5 san-dən bir): ${d.searchingTimeline.filter((_, i) => i % 6 === 0).join(' ')}`);
   }
 }
+console.log(`Ən pis generatorda p95: sifariş yarat ${(worst['POST /customers/orders'] || {}).p95 || '-'} ms (yuxarıdakı rəqəmlər BÜTÜN sorğular üzrədir)`);
+if (cap && (cap.perProcess || []).length) {
+  console.log('Server prosesləri (ən uzun donma üzrə): dyno | CPU orta/maks % | CPU növbəsi orta/maks % | RAM MB | soket | 1 san-dən uzun donmalar');
+  cap.perProcess.forEach((p) => console.log(`  ${p.id} | ${p.cpuAvg}/${p.cpuMax} | ${p.waitAvg == null ? '-' : `${p.waitAvg}/${p.waitMax}`} | ${p.rssMb} | ${p.sockets} | ${p.freezeCount ? `${p.freezeCount} dəfə: ${p.freezes.map((f) => `${new Date(f.at).toISOString().slice(11, 19)} ${f.ms} ms (öz işi ${f.cpuMs}, CPU növbəsi ${f.waitMs == null ? '?' : f.waitMs})`).join('; ')}` : 'yox'}`));
+}
+const sw = Object.entries(slow).sort((a, b) => b[1] - a[1]).slice(0, 8);
+console.log(sw.length ? `5 san-dən uzun sorğular (10 san-lik pəncərə, UTC): ${sw.map(([w, n]) => `${new Date(w * 10000).toISOString().slice(11, 19)}=${n}`).join(', ')}` : '5 san-dən uzun sorğu yoxdur');
 if (reasons.length) console.log(`Səbəb: ${reasons.join('; ')}`);
 console.log(`Tam xülasə: ${path.join(dir, `${label}-summary.json`)}`);
 process.exit(0);

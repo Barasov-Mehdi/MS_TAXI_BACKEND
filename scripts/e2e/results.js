@@ -14,6 +14,8 @@ if (!url) { console.error('REDIS_URL yoxdur'); process.exit(1); }
   await c.connect();
   const load = JSON.parse((await c.get('results:load:last')) || 'null');
   const e2e = JSON.parse((await c.get('results:e2e:last')) || 'null');
+  const maps = [];
+  for (const k of await c.keys('results:map:*')) maps.push(JSON.parse((await c.get(k)) || 'null'));
   await c.quit();
 
   console.log('==================== YÜK TESTİ ====================');
@@ -30,6 +32,13 @@ if (!url) { console.error('REDIS_URL yoxdur'); process.exit(1); }
       console.log(`SUMMARY_JSON ${st.label} ${JSON.stringify({ verdict: st.verdict, reasons: r.reasons, orders: r.orders, sockets: r.sockets, errors: r.errors, server: r.server, counters: r.counters })}`);
     }
     console.log('CƏDVƏL', JSON.stringify(load.table));
+  }
+
+  console.log('\n==================== XƏRİTƏ TESTİ ====================');
+  if (!maps.length) console.log('Nəticə yoxdur.');
+  for (const m of maps.filter(Boolean).sort((a, b) => String(a.at).localeCompare(String(b.at)))) {
+    console.log(`${m.label} | bitdi: ${m.at} | problemsiz ən yüksək: ${m.maxOkRps} sorğu/san`);
+    for (const st of m.steps || []) console.log(`${st.pass ? '  OK ' : '  XX '} ${st.targetRps}/san | göndərildi ${st.sentRps}/san | sorğu ${st.n} | xəta ${st.errPct}% | p50 ${st.p50} / p95 ${st.p95} / p99 ${st.p99} ms | xətalar ${JSON.stringify(st.errors)}${st.badMin && Object.keys(st.badMin).length ? ` | dəqiqə üzrə (UTC) ${JSON.stringify(st.badMin)}` : ''} | test maşınının donması ${st.testFreezeMs == null ? '?' : st.testFreezeMs} ms`);
   }
 
   console.log('\n==================== SSENARİ TESTİ (E2E) ====================');
