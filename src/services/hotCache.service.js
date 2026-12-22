@@ -23,9 +23,9 @@ const live = require('./liveLocation.service');
 const DRIVER_TTL_MS = Number(process.env.HOT_DRIVER_TTL_MS || 300_000);
 const ORDER_TTL_MS = Number(process.env.HOT_ORDER_TTL_MS || 10_000);
 const MAX_ENTRIES = 100_000;
-const DRIVER_FIELDS = '_id userId cityId isOnline currentOrderId location locationMeta locationUpdatedAt locationFixAt';
+const DRIVER_FIELDS = '_id userId cityId isOnline connectionLostAt autoOfflineAt currentOrderId location locationMeta locationUpdatedAt locationFixAt';
 // Bu sahələrdən biri dəyişəndə sürücü keşdən silinir (konum sahələri buraya daxil DEYİL: canlı konum Redis-dədir)
-const DRIVER_WATCH = ['currentOrderId', 'isOnline', 'cityId', 'isActive', 'isVerified', 'deletedAt', 'userId'];
+const DRIVER_WATCH = ['currentOrderId', 'isOnline', 'connectionLostAt', 'autoOfflineAt', 'cityId', 'isActive', 'isVerified', 'deletedAt', 'userId'];
 const ORDER_WATCH = ['status', 'customerId', 'destination', 'driverId'];
 
 const driverByUser = new Map(); // userId -> { at, doc }

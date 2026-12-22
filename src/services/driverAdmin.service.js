@@ -2,6 +2,7 @@ const { Driver, User, Vehicle, RefreshToken, Order } = require('../models');
 const { AppError } = require('../utils/errors');
 const { isActive } = require('../utils/orderStatus');
 const dispatchService = require('./dispatch.service');
+const presence = require('./driverPresence.service');
 const realtime = require('../websocket/emitter');
 
 /**
@@ -23,8 +24,7 @@ async function softDeleteDriver(driverId, adminUser) {
   }
 
   const stamp = Date.now();
-  driver.isOnline = false;
-  driver.onlineSince = null;
+  Object.assign(driver, presence.offlineSet(presence.REASON.ADMIN));
   driver.isActive = false;
   driver.deletedAt = new Date();
   driver.deletedBy = adminUser ? adminUser._id : null;

@@ -675,6 +675,18 @@ function notifyAccount(driverId, kind) {
   });
 }
 
+/** Uzun müddət siqnal yoxdur, onlayn sessiya bağlandı: sürücü sifariş gözlədiyini zənn etməsin. */
+function notifyConnectionLost(driverId) {
+  return sendNotification(driverId, {
+    title: 'Oflayn oldunuz',
+    body: 'Telefonunuzdan uzun müddət siqnal gəlmədi. Sifariş almaq üçün tətbiqi açın.',
+    type: 'connection_lost',
+    channel: 'account',
+    tag: 'connection',
+    ttlMs: 30 * 60 * 1000,
+  });
+}
+
 /** "Yeniliklər" bölməsinə yeni elan. Hamısı bir bildirişdə toplanır (tag), toxunanda Yeniliklər ekranı açılır. */
 function notifyNews(driverId, news) {
   return sendNotification(driverId, {
@@ -879,6 +891,7 @@ module.exports = {
   notifyOrderRemoved,
   notifyBalanceChange,
   notifyAccount,
+  notifyConnectionLost,
   notifyNews,
   notifyAppUpdate,
   sendToCustomer,

@@ -7,6 +7,7 @@ const adminFeed = require('../websocket/adminFeed');
 const { Order } = require('../models');
 const live = require('./liveLocation.service');
 const hotCache = require('./hotCache.service');
+const presence = require('./driverPresence.service');
 
 const { AppError } = require('../utils/errors');
 
@@ -321,7 +322,7 @@ async function updateDriverLocationLive(driver, fix) {
 
   const touchAlive = async () => {
     if (prev) {
-      await live.touch(id, nowMs);
+      await live.touch(id, nowMs, prev);
     } else {
       // Redis-də hələ yoxdur (yeni deploy / Redis yenidən başladı): Mongo-dakı son koordinat əsas götürülür ki,
       // dispatch-in ehtiyat (relaxed) axtarışı sürücünü görə bilsin.
@@ -392,6 +393,8 @@ async function updateDriverLocationLive(driver, fix) {
 async function updateDriverLocation(driver, payload) {
   if (!driver) throw new AppError('PROFILE_NOT_FOUND', 'Driver profile not found', 403);
   const fix = parseDriverPayload(payload);
+  // Bağlantı itmişdisə / sessiya sistem tərəfindən bağlanmışdısa bərpa (adi halda əlavə sorğu yoxdur)
+  await restorePresence(driver);
   if (live.ready()) {
     try {
       return await updateDriverLocationLive(driver, fix);
@@ -401,6 +404,41 @@ async function updateDriverLocation(driver, payload) {
     }
   }
   return updateDriverLocationMongo(driver, fix);
+}
+
+/** Xəta konum axınını pozmasın: bərpa növbəti siqnalda yenidən cəhd olunur. */
+async function restorePresence(driver) {
+  try {
+    return await presence.onAlive(driver);
+  } catch (e) {
+    console.error('[presence] bərpa alınmadı', String(driver._id), e && e.message);
+    return null;
+  }
+}
+
+/**
+ * Koordinatsız "tətbiq canlıdır" siqnalı: GPS hələ ölçmə verməyib (bina içi, qaraj). Koordinatın yaşı DƏYİŞMİR —
+ * sifariş uyğunlaşdırması köhnə koordinatı təzə saymır; yalnız bağlantı canlı sayılır.
+ */
+const HEARTBEAT_PERSIST_MS = 20_000;
+async function driverHeartbeat(driver) {
+  if (!driver) throw new AppError('PROFILE_NOT_FOUND', 'Driver profile not found', 403);
+  await restorePresence(driver);
+  const now = new Date();
+  if (live.ready()) {
+    try {
+      const prev = await live.get(driver._id);
+      if (prev) await live.touch(driver._id, now.getTime(), prev);
+      else await live.markAlive(driver._id, now.getTime());
+    } catch (_) { /* aşağıdakı Mongo yazısı kifayətdir */ }
+  }
+  const last = driver.locationUpdatedAt ? new Date(driver.locationUpdatedAt).getTime() : 0;
+  if (now.getTime() - last >= HEARTBEAT_PERSIST_MS) {
+    const set = { locationUpdatedAt: now };
+    // locationFixAt olmayan köhnə sənəddə "təzəlik" locationUpdatedAt-dan götürülür: heartbeat onu saxta təzələməsin
+    if (!driver.locationFixAt) set.locationFixAt = new Date(last);
+    await boundedWrite(Driver.updateOne({ _id: driver._id }, { $set: set }), { essential: true });
+  }
 }
 
 async function updateCustomerLocation(customer, payload) {
@@ -500,7 +538,7 @@ async function findNearbyDriversLive(lat, lng, radius, withBusy) {
     return l && l.updatedAt != null && l.updatedAt >= cutoff && (l.fixAt == null || l.fixAt >= cutoff);
   });
   if (!fresh.length) return [];
-  const q = { _id: { $in: fresh.map((h) => h.id) }, isOnline: true, isActive: true, isVerified: true, deletedAt: null };
+  const q = { _id: { $in: fresh.map((h) => h.id) }, isOnline: true, connectionLostAt: null, isActive: true, isVerified: true, deletedAt: null };
   if (!withBusy) q.currentOrderId = null;
   const rows = await Driver.find(q).select('_id currentOrderId').lean();
   const byId = new Map(rows.map((r) => [String(r._id), r]));
@@ -542,6 +580,7 @@ async function findNearbyDriversUncached({ latitude, longitude, radiusM, include
   const cutoff = new Date(Date.now() - NEARBY_MAX_AGE_MS);
   const query = {
     isOnline: true,
+    connectionLostAt: null,
     isActive: true,
     isVerified: true,
     deletedAt: null,
@@ -623,4 +662,4 @@ module.exports = {
   _isSpike: isSpike,
   _isTrackable: isTrackable,
   _resetSpikes: () => spikeRejects.clear(),
-  updateDriverLocation, updateCustomerLocation, findNearbyDrivers, nearbyCell, stopPersistBatching, _flushPersistQueue: flushPersistQueue };
+  updateDriverLocation, driverHeartbeat, updateCustomerLocation, findNearbyDrivers, nearbyCell, stopPersistBatching, _flushPersistQueue: flushPersistQueue };

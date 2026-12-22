@@ -25,6 +25,8 @@ const pushService = require('./push.service');
 const { haversineMeters } = require('../utils/geo');
 const live = require('./liveLocation.service');
 const dstats = require('../utils/dispatchStats');
+const presence = require('./driverPresence.service');
+const adminFeed = require('../websocket/adminFeed');
 
 const DEFAULT_OFFER_SECONDS = 20;
 const DEFAULT_DISPATCH_TIMEOUT_SECONDS = 180;
@@ -512,45 +514,82 @@ async function processDueOrdersInner({ batchSize = 100, claim = false, partition
 }
 
 /**
- * Konumu köhnəlmiş (tətbiq bağlanıb / şəbəkə yoxdur) boş sürücüləri offline edir və
- * onlarda gözləyən təklifləri dərhal növbəti sürücüyə keçirir.
+ * Siqnalı kəsilmiş boş sürücülər — İKİ mərhələ (bax: driverPresence.service.js):
+ *  1) driverLocationStaleSeconds (45 san) siqnal yoxdur → "bağlantı itib": sessiya açıq qalır, amma sifariş təklif
+ *     olunmur, gözləyən təklif dərhal növbəti sürücüyə keçir, müştəri və admin onu onlayn görmür.
+ *  2) driverDisconnectGraceSeconds (10 dəq) də keçib → tətbiq həqiqətən bağlanıb: sessiya bağlanır (OFFLINE).
  * Aktiv sifarişi olan sürücülərə toxunulmur (səfər zamanı GPS qısa müddət kəsilə bilər).
  */
-async function sweepStaleDrivers() {
-  const settings = await getSettings();
-  const cutoff = new Date(Date.now() - (settings.driverLocationStaleSeconds || 45) * 1000);
-  const stale = await Driver.find({
-    isOnline: true,
-    currentOrderId: null,
-    locationUpdatedAt: { $lt: cutoff },
-  })
-    .select('_id')
-    .lean();
-  if (!stale.length) return 0;
+// Server yenidən başlayanda bütün siqnallar "köhnədir" (server özü yox idi): tətbiqlər yenidən qoşulana qədər gözlənilir
+const SWEEP_BOOT_MARGIN_MS = Number(process.env.SWEEP_BOOT_MARGIN_MS || 30_000);
+const sweepStartedAt = Date.now();
 
-  let ids = stale.map((d) => d._id);
-  // Canlı konum Redis-dədirsə Mongo-dakı locationUpdatedAt ~30 san gecikə bilər: Redis-də canlı olanlar offline edilmir
-  if (live.ready()) {
-    try {
-      const alive = await live.aliveSince(ids.map(String), cutoff.getTime());
-      ids = ids.filter((id) => !alive.has(String(id)));
-    } catch (_) {
-      return 0; // Redis cavab vermir: bu dövrdə heç kəsi offline etmirik (səhvən offline etməkdən yaxşıdır)
-    }
-    if (!ids.length) return 0;
+async function sweepStaleDrivers({ now = Date.now(), upSince = sweepStartedAt } = {}) {
+  const settings = await getSettings();
+  const stale = presence.staleMs(settings);
+  if (now - upSince < stale + SWEEP_BOOT_MARGIN_MS) return 0;
+  if (live.uncertain(now)) return 0; // Redis cavab vermir: kimin canlı olduğu bilinmir, heç kimə toxunulmur
+  const cutoff = new Date(now - stale);
+  const lost = await markConnectionLost(cutoff, new Date(now));
+  const closed = await closeLostSessions(new Date(now - presence.graceMs(settings)), new Date(now));
+  return lost + closed;
+}
+
+/** Redis-də canlı olanları ayırır (Mongo vaxtı ~30 san gecikə bilər). Redis xətasında null. */
+async function withoutAlive(ids, cutoffMs) {
+  if (!ids.length || !live.ready()) return ids;
+  try {
+    const alive = await live.aliveSince(ids.map(String), cutoffMs);
+    return ids.filter((id) => !alive.has(String(id)));
+  } catch (_) {
+    return null; // bu dövrdə qərar verilmir (səhvən kənarlaşdırmaqdan yaxşıdır)
   }
-  await Driver.updateMany(
-    { _id: { $in: ids }, isOnline: true, currentOrderId: null, locationUpdatedAt: { $lt: cutoff } },
-    { $set: { isOnline: false, onlineSince: null } }
-  );
-  console.log(`[sweep] mövqe köhnəldiyi üçün offline edildi: ${ids.map(String).join(', ')} (limit ${settings.driverLocationStaleSeconds || 45} san)`);
+}
+
+async function markConnectionLost(cutoff, now) {
+  // locationUpdatedAt = null: heç vaxt siqnal göndərməyib. Əvvəl belə sürücü süpürgəyə düşmürdü və tətbiq bağlansa da
+  // həmişəlik "onlayn" qalırdı; onun üçün ölçü sessiyanın açıldığı vaxtdır.
+  const filter = {
+    isOnline: true,
+    connectionLostAt: null,
+    currentOrderId: null,
+    $or: [
+      { locationUpdatedAt: { $lt: cutoff } },
+      { locationUpdatedAt: null, onlineSince: { $lt: cutoff } },
+      { locationUpdatedAt: null, onlineSince: null },
+    ],
+  };
+  const rows = await Driver.find(filter).select('_id').lean();
+  const ids = await withoutAlive(rows.map((d) => d._id), cutoff.getTime());
+  if (!ids || !ids.length) return 0;
+  // Filtr təkrar yoxlanılır: arada siqnal gəlibsə bu sürücüyə toxunulmur
+  await Driver.updateMany({ ...filter, _id: { $in: ids } }, { $set: { connectionLostAt: now } });
+  console.log(`[presence] bağlantı itdi (${ids.length}): ${ids.slice(0, 20).map(String).join(', ')}${ids.length > 20 ? ' …' : ''}`);
   for (const id of ids) {
-    live.remove(id).catch(() => {});
-    // Tətbiq "Onlayn" göstərməkdə qalmasın: sürücüyə dərhal xəbər verilir.
-    realtime.toDriver(id, 'driver_offline', { reason: 'STALE_LOCATION' });
+    adminFeed.driverChanged(id, 'connection_lost');
+    // eslint-disable-next-line no-await-in-loop
     await advanceOffersOfDriver(id, 'DRIVER_OFFLINE').catch((e) => logError('stale advance failed', e));
   }
   return ids.length;
+}
+
+async function closeLostSessions(graceCutoff, now) {
+  const filter = { isOnline: true, currentOrderId: null, connectionLostAt: { $lt: graceCutoff } };
+  const rows = await Driver.find(filter).select('_id').lean();
+  const ids = await withoutAlive(rows.map((d) => d._id), graceCutoff.getTime());
+  if (!ids || !ids.length) return 0;
+  let closed = 0;
+  for (const id of ids) {
+    // eslint-disable-next-line no-await-in-loop
+    const r = await Driver.updateOne({ ...filter, _id: id }, { $set: presence.offlineSet(presence.REASON.CONNECTION_LOST, now) });
+    if (!(r.modifiedCount !== undefined ? r.modifiedCount : r.nModified)) continue; // siqnal elə indi qayıtdı
+    closed += 1;
+    live.remove(id).catch(() => {});
+    realtime.toDriver(id, 'driver_offline', { reason: 'STALE_LOCATION', resumable: true });
+    pushService.notifyConnectionLost(id).catch(() => {});
+  }
+  if (closed) console.log(`[presence] siqnal qayıtmadı, onlayn sessiya bağlandı: ${closed} sürücü`);
+  return closed;
 }
 
 module.exports = {

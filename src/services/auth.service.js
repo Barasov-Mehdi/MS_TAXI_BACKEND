@@ -327,6 +327,8 @@ async function resetPassword({ phone: phoneInput, code, password, ip }) {
   // Bütün köhnə sessiyalar bağlanır (parol oğurlanmış ola bilər).
   await RefreshToken.updateMany({ userId: user._id }, { revoked: true, rotatedAt: null });
   if (singleSessionFor(user)) {
+    // Native cihaz tokeni də (sifariş qəbulu, mövqe): əvvəl parol sıfırlanandan sonra 30 gün keçərli qalırdı
+    await Driver.updateOne({ userId: user._id }, { $set: { deviceSessionId: null } }).catch(() => {});
     try { require('../websocket/emitter').disconnectRoom(`driver:${user._id}`); } catch (_) {}
   }
   await AuditLog.create({ actorId: user._id, actorRole: user.role, action: 'PASSWORD_RESET', ip });

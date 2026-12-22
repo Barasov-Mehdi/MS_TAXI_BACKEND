@@ -73,7 +73,7 @@ async function pushOrder(orderId) {
 async function pushDriver(driverId, reason) {
   const { Driver, User } = models();
   const d = await Driver.findById(driverId)
-    .select('userId cityId isOnline isActive isVerified walletBalanceMinor currentOrderId ratingAvg deletedAt onlineSince')
+    .select('userId cityId isOnline connectionLostAt offlineReason isActive isVerified walletBalanceMinor currentOrderId ratingAvg deletedAt onlineSince')
     .lean();
   if (!d) return;
   const u = await User.findById(d.userId).select('firstName lastName phone').lean();
@@ -84,7 +84,9 @@ async function pushDriver(driverId, reason) {
       name: u ? [u.firstName, u.lastName].filter(Boolean).join(' ') : '',
       phone: u ? u.phone : '',
       cityId: d.cityId || null,
-      isOnline: !!d.isOnline,
+      isOnline: !!d.isOnline && !d.connectionLostAt,
+      presence: !d.isOnline ? 'OFFLINE' : d.connectionLostAt ? 'RECONNECTING' : 'ONLINE',
+      offlineReason: d.isOnline ? null : d.offlineReason || null,
       isActive: d.isActive !== false,
       isVerified: !!d.isVerified,
       busy: !!d.currentOrderId,

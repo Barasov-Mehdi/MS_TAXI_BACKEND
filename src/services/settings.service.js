@@ -9,7 +9,12 @@ const DEFAULTS = {
   // (təklif çatana qədər səfər bitirdi); 500 m ≈ son 1–2 dəqiqə (Dekabr 2026).
   orderQueueActivationDistance: 500,
   maxQueuedOrders: 1,
+  // Bu qədər siqnal yoxdursa sürücü "bağlantı itib" sayılır: sifariş gəlmir, admin / müştəri onu onlayn görmür
   driverLocationStaleSeconds: 45,
+  // Bağlantı itəndən bu qədər sonra onlayn sessiya bağlanır (tətbiq zorla bağlanıb / telefon sönüb)
+  driverDisconnectGraceSeconds: 600,
+  // Sessiya bağlantı itkisi ilə bağlanıbsa bu müddətdə gələn siqnal onu davam etdirir (əllə OFFLINE bərpa olunmur)
+  driverResumeWindowMinutes: 120,
   maxLocationAccuracyMeters: 80,
   // Sifariş üçün sürücünün koordinatı (GPS ölçməsi) bu qədər saniyədən köhnə olmamalıdır
   driverFixMaxAgeSeconds: 60,
@@ -202,6 +207,28 @@ function stopWatch() {
 }
 
 
+/** Faiz olan ayarlar: 0–100. */
+const PERCENT_KEYS = new Set(['tripCommission', 'lowRatingCommission', 'destinationFilterMinProgressPct']);
+/**
+ * Admin göndərdiyi ayarın tipi default ilə eyni olmalıdır. Əvvəl yoxlanılmırdı: tripCommission = "" / "on" yazılanda
+ * komissiya NaN olurdu və HEÇ BİR sürücü səfəri bitirə bilmirdi (tamamlama transaction-ı xəta verirdi).
+ * @returns {string|null} xəta mətni
+ */
+function settingError(key, value, all = {}) {
+  if (!Object.prototype.hasOwnProperty.call(DEFAULTS, key)) return null; // köhnə / əlavə açarlar: olduğu kimi
+  const def = DEFAULTS[key];
+  if (typeof def === 'number') {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return `${key}: mənfi olmayan rəqəm olmalıdır`;
+    const fixed = (all.tripCommissionType || '') === 'FIXED' && key !== 'destinationFilterMinProgressPct';
+    if (PERCENT_KEYS.has(key) && !fixed && value > 100) return `${key}: 0–100 arasında olmalıdır`;
+  } else if (typeof def === 'boolean') {
+    if (typeof value !== 'boolean') return `${key}: true / false olmalıdır`;
+  } else if (key === 'tripCommissionType' && !['PERCENTAGE', 'FIXED'].includes(value)) {
+    return `${key}: PERCENTAGE və ya FIXED olmalıdır`;
+  }
+  return null;
+}
+
 async function setSetting(key, value) {
   await SystemSetting.findOneAndUpdate({ key }, { value }, { upsert: true });
   invalidateSettingsCache();
@@ -241,4 +268,4 @@ async function seedDefaults() {
   invalidateSettingsCache();
 }
 
-module.exports = { getSettings, setSetting, invalidateSettingsCache, seedDefaults, DEFAULTS, startWatch, stopWatch };
+module.exports = { getSettings, setSetting, settingError, invalidateSettingsCache, seedDefaults, DEFAULTS, startWatch, stopWatch };

@@ -29,6 +29,7 @@ const routeChange = require('../services/routeChange.service');
 const feesService = require('../services/fees.service');
 const { getSettings } = require('../services/settings.service');
 const { isActive } = require('../utils/orderStatus');
+const { tripPoint, assertDistinctLegs } = require('../utils/tripPoints');
 const rateLimit = require('express-rate-limit');
 const { makeStore } = require('../utils/rateLimitStore');
 
@@ -264,14 +265,7 @@ router.post('/location', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-const toPoint = (p) => {
-  const lat = Number(p && p.lat);
-  const lng = Number(p && p.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-    throw new AppError('INVALID_POINTS', 'Invalid coordinates', 400);
-  }
-  return { lat, lng, label: p.label, address: p.address };
-};
+const toPoint = (p) => ({ ...tripPoint(p), label: p.label, address: p.address });
 
 /** Yeni format: { pickup, stops[] }; köhnə format: pickupLat/pickupLng/destLat/destLng. */
 function parseTrip(body) {
@@ -375,6 +369,7 @@ router.post('/orders', blockDuringMaintenance, async (req, res, next) => {
       ? String(req.body.payment).toUpperCase()
       : undefined;
     const { pickup, stops, destination } = parseTrip(req.body);
+    assertDistinctLegs([pickup, ...stops]);
     const order = await orderService.createOrder({
       customer: req.customer,
       user: req.user,

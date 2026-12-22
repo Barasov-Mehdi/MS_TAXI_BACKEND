@@ -129,7 +129,7 @@ router.get('/orders/:id/candidates', async (req, res, next) => {
       q.$or = [{ userId: { $in: users } }, { _id: { $in: vehicles } }];
     }
     const docs = await Driver.find(q)
-      .select('location isOnline currentOrderId walletBalanceMinor ratingAvg locationUpdatedAt')
+      .select('location isOnline connectionLostAt currentOrderId walletBalanceMinor ratingAvg locationUpdatedAt')
       .limit(400)
       .lean();
     // Canlı konum (Redis): Mongo-dakı konum ~30 san gecikə bilər
@@ -142,7 +142,7 @@ router.get('/orders/:id/candidates', async (req, res, next) => {
         return {
           ...info.get(String(d._id)),
           _id: d._id,
-          isOnline: d.isOnline,
+          isOnline: !!d.isOnline && !d.connectionLostAt,
           busy: !!d.currentOrderId && String(d.currentOrderId) !== String(order._id),
           walletBalanceMinor: d.walletBalanceMinor,
           distanceKm: has ? Math.round(cityService.distKm(lat, lng, c[1], c[0]) * 10) / 10 : null,
@@ -348,7 +348,8 @@ router.post('/customers/:id/unblock', async (req, res, next) => {
 
 router.get('/live', async (req, res, next) => {
   try {
-    const dq = driverFilter(req, { deletedAt: null, isOnline: true });
+    // Bağlantısı itmiş sürücünün son yeri köhnədir: canlı xəritədə göstərilmir
+    const dq = driverFilter(req, { deletedAt: null, isOnline: true, connectionLostAt: null });
     const drivers = await Driver.find(dq).select('location locationUpdatedAt currentOrderId').limit(1000).lean();
     await live.overlayMany(drivers);
     const info = await views.driverInfoMap(drivers.map((d) => d._id));

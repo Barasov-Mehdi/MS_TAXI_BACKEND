@@ -141,7 +141,7 @@ async function listThreads({ cityId = undefined, unreadOnly = false, limit = 100
     .limit(Math.min(Number(limit) || 100, 200))
     .lean();
   const drivers = await Driver.find({ _id: { $in: threads.map((t) => t.driverId) } })
-    .select('userId cityId isOnline isActive isVerified')
+    .select('userId cityId isOnline connectionLostAt isActive isVerified')
     .populate('userId', 'firstName lastName phone')
     .lean();
   const byId = new Map(drivers.map((d) => [String(d._id), d]));
@@ -153,7 +153,7 @@ async function listThreads({ cityId = undefined, unreadOnly = false, limit = 100
       cityId: t.cityId,
       driverName: u ? [u.firstName, u.lastName].filter(Boolean).join(' ').trim() : '',
       driverPhone: (u && u.phone) || '',
-      isOnline: !!(d && d.isOnline),
+      isOnline: !!(d && d.isOnline && !d.connectionLostAt),
       isActive: d ? d.isActive !== false : false,
       lastMessageAt: t.lastMessageAt,
       lastText: t.lastText,

@@ -6,7 +6,7 @@ const {
   scopeOf, requireSuperAdmin, driverFilter, loadDriverInScope, scopedDriverIds, loadOrderInScope, scopedOrderFilter,
 } = require('../middleware/adminScope');
 const { ok, AppError } = require('../utils/errors');
-const { getSettings, setSetting } = require('../services/settings.service');
+const { getSettings, setSetting, settingError } = require('../services/settings.service');
 const orderService = require('../services/order.service');
 const { isActive } = require('../utils/orderStatus');
 const walletService = require('../services/wallet.service');
@@ -19,6 +19,7 @@ const appVersion = require('../services/appVersion.service');
 const mapService = require('../services/map.service');
 const cityService = require('../services/city.service');
 const { publicUser } = require('../services/auth.service');
+const presence = require('../services/driverPresence.service');
 const { normalizePhone } = require('../utils/validators');
 const views = require('../services/adminViews.service');
 const { softDeleteDriver } = require('../services/driverAdmin.service');
@@ -110,7 +111,7 @@ router.get('/stats', async (req, res, next) => {
       unreadSupport, pendingDeletes, openIssues, searchingNow, expiredToday, docsPending,
     ] = await Promise.all([
       Driver.countDocuments(dFilter),
-      Driver.countDocuments({ ...dFilter, isOnline: true }),
+      Driver.countDocuments({ ...dFilter, isOnline: true, connectionLostAt: null }),
       Driver.countDocuments({ ...dFilter, isVerified: false, isActive: true }),
       Driver.countDocuments({ ...dFilter, isActive: false }),
       Order.countDocuments({ ...orderScope, createdAt: { $gte: today }, deletedAt: null }),
@@ -347,9 +348,10 @@ router.get('/drivers', async (req, res, next) => {
     if (st === 'pending') Object.assign(q, { isVerified: false, isActive: true });
     if (st === 'active') Object.assign(q, { isVerified: true, isActive: true });
     if (st === 'blocked') q.isActive = false;
-    if (st === 'online') q.isOnline = true;
+    // Bağlantısı itmiş sürücü (services/driverPresence) "onlayn" sayılmır: sifariş ala bilmir
+    if (st === 'online' || req.query.online === '1') Object.assign(q, { isOnline: true, connectionLostAt: null });
+    if (st === 'reconnecting') Object.assign(q, { isOnline: true, connectionLostAt: { $ne: null } });
     if (st === 'deleted' && !scopeOf(req).isSuper) throw new AppError('FORBIDDEN', 'Insufficient role', 403);
-    if (req.query.online === '1') q.isOnline = true;
     if (req.query.q) {
       const text = String(req.query.q).trim().slice(0, 50);
       const rx = new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
@@ -377,7 +379,8 @@ router.get('/drivers', async (req, res, next) => {
 router.get('/drivers/:id', async (req, res, next) => {
   try {
     const driver = await loadDriverInScope(req, req.params.id, { allowDeleted: true });
-    await driver.populate('userId');
+    // Yalnız panelə lazım olan sahələr: əvvəl parol hash-i, sıfırlama kodu və sessiya id-si də (regional adminə belə) gedirdi
+    await driver.populate('userId', 'firstName lastName phone deletedPhone email isActive createdAt avatarUrl avatarKey role');
     await driver.populate('cityId', 'name');
     ok(res, { driver });
   } catch (e) { next(e); }
@@ -442,8 +445,9 @@ router.patch('/drivers/:id', async (req, res, next) => {
     // Təsdiqi götürülən / bloklanan sürücü onlayn qalmasın: əks halda tətbiqdə "Onlayn" görünür, amma heç vaxt sifariş almır.
     const lostAccess = driver.isOnline && (!driver.isVerified || !driver.isActive);
     if (lostAccess) {
-      driver.isOnline = false;
-      driver.onlineSince = null;
+      Object.assign(driver, presence.offlineSet(presence.REASON.ADMIN));
+    } else if (driver.autoOfflineAt && (!driver.isVerified || !driver.isActive)) {
+      driver.autoOfflineAt = null; // bağlanmış sessiya blokdan sonra özü davam etməsin
     }
     await driver.save();
     if (lostAccess) {
@@ -840,8 +844,8 @@ router.post('/users/:id/disable', async (req, res, next) => {
     await user.save();
     if (driver) {
       const drv = await Driver.findOneAndUpdate(
-        { _id: driver._id, isOnline: true },
-        { $set: { isOnline: false, onlineSince: null } },
+        { _id: driver._id, $or: [{ isOnline: true }, { autoOfflineAt: { $ne: null } }] },
+        { $set: presence.offlineSet(presence.REASON.ADMIN) },
         { new: true }
       );
       if (drv) await dispatchService.advanceOffersOfDriver(drv._id, 'DRIVER_OFFLINE').catch(() => {});
@@ -1146,7 +1150,13 @@ router.post('/promo-codes', requireSuperAdmin, async (req, res, next) => {
 
 router.patch('/promo-codes/:id', requireSuperAdmin, async (req, res, next) => {
   try {
-    const promo = await PromoCode.findByIdAndUpdate(req.params.id, req.body, { new: true });
+    const old = await PromoCode.findById(req.params.id);
+    if (!old) throw new AppError('NOT_FOUND', 'Promo kod tapılmadı', 404);
+    // Yalnız adi sahələr ($-operatorlar və istifadə sayğacı dəyişdirilə bilməz)
+    const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => !k.startsWith('$') && !['_id', 'usedCount'].includes(k)));
+    if (patch.code !== undefined) patch.code = String(patch.code).toUpperCase();
+    const promo = await PromoCode.findByIdAndUpdate(old._id, { $set: patch }, { new: true, runValidators: true });
+    await audit(req, 'PROMO_UPDATE', 'PromoCode', promo._id, old.toObject(), promo.toObject());
     ok(res, { promo });
   } catch (e) { next(e); }
 });
@@ -1157,6 +1167,13 @@ router.get('/settings', requireSuperAdmin, async (req, res) => {
 
 router.patch('/settings', requireSuperAdmin, async (req, res, next) => {
   try {
+    const current = await getSettings();
+    // Əvvəl HAMISI yoxlanılır: biri səhvdirsə heç nə yazılmır. Rəqəm mətn kimi gəlibsə ("10") rəqəmə çevrilir.
+    for (const [k, v] of Object.entries(req.body)) {
+      if (typeof current[k] === 'number' && typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) req.body[k] = Number(v);
+      const problem = settingError(k, req.body[k], { ...current, ...req.body });
+      if (problem) throw new AppError('VALIDATION_ERROR', problem, 400);
+    }
     for (const [k, v] of Object.entries(req.body)) {
       // Xəritə mənbəyi yalnız yoxlama ilə dəyişir (server hazır deyilsə 409) — PUT /admin/map ilə eyni yol
       if (k === 'mapProvider') {

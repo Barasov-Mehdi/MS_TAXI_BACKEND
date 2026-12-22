@@ -8,6 +8,7 @@ const { radiusLimits } = require('../utils/driverRadius');
 const orderService = require('../services/order.service');
 const dispatchService = require('../services/dispatch.service');
 const locationService = require('../services/location.service');
+const presence = require('../services/driverPresence.service');
 const {
   Order, Vehicle, WalletTransaction, OrderIssue, Customer, User, Driver, TripEarning,
   Rating, OrderStatusHistory, DriverDeleteRequest,
@@ -422,8 +423,10 @@ router.post('/online', async (req, res, next) => {
         { balanceMinor: req.driver.walletBalanceMinor || 0, minimumMinor: st.minimumDriverBalance || 0 }
       );
     }
-    req.driver.isOnline = true;
-    req.driver.onlineSince = new Date();
+    // Sessiya artıq açıqdırsa (tətbiq yenidən təsdiqləyir) onlayn müddəti sıfırlanmır
+    const since = req.driver.isOnline && req.driver.onlineSince;
+    Object.assign(req.driver, presence.onlineSet());
+    if (since) req.driver.onlineSince = since;
     await req.driver.save();
     adminFeed.driverChanged(req.driver._id, 'online');
     ok(res, { driver: req.driver });
@@ -438,9 +441,9 @@ router.post('/offline', async (req, res, next) => {
         throw new AppError('ACTIVE_TRIP', 'Cannot go offline during an active trip', 409);
       }
     }
-    req.driver.isOnline = false;
-    req.driver.onlineSince = null;
+    Object.assign(req.driver, presence.offlineSet(presence.REASON.MANUAL));
     await req.driver.save();
+    liveLocation.remove(req.driver._id).catch(() => {});
     // Üzərində gözləyən təklif varsa, 20 san gözləmədən növbəti sürücüyə keçir.
     await dispatchService.advanceOffersOfDriver(req.driver._id, 'DRIVER_OFFLINE');
     adminFeed.driverChanged(req.driver._id, 'offline');
@@ -483,15 +486,27 @@ router.post('/push-test', async (req, res, next) => {
 /**
  * Native cihaz tokeni: Kotlin tərəfi (tam ekran təklif, arxa plan mövqe servisi) bunu istifadə edir.
  * JS 15 dəqiqəlik access tokeni arxa planda yeniləyə bilmir (Android-də JS taymerləri dayanır), ona görə
- * qəbul / rədd / mövqe bu uzunömürlü, yalnız bir neçə endpoint-ə icazəli tokenlə gedir. Hər çağırış köhnəsini ləğv edir.
+ * qəbul / rədd / mövqe bu uzunömürlü, yalnız bir neçə endpoint-ə icazəli tokenlə gedir.
  */
 router.post('/device-session', async (req, res, next) => {
   try {
     if (req.authScope === 'device') throw new AppError('FORBIDDEN', 'Not allowed', 403);
     const crypto = require('crypto');
     const { signDevice } = require('../services/auth.service');
-    const sid = crypto.randomBytes(16).toString('hex');
-    await Driver.updateOne({ _id: req.driver._id }, { $set: { deviceSessionId: sid } });
+    // Bu girişin cihaz sessiyası artıq varsa EYNİ id saxlanılır. Əvvəl hər çağırış köhnə tokeni dərhal ləğv edirdi:
+    // cavab yolda itəndə (zəif internet) telefonda ləğv edilmiş token qalırdı, 15 dəqiqədən sonra access token də
+    // bitirdi və arxa planda mövqe 401 alırdı → sürücü oflayn. Yeni giriş / çıxış / parol sıfırlama id-ni silir.
+    const cur = await Driver.findById(req.driver._id).select('+deviceSessionId').lean();
+    let sid = cur && cur.deviceSessionId;
+    if (!sid) {
+      const fresh = crypto.randomBytes(16).toString('hex');
+      const doc = await Driver.findOneAndUpdate(
+        { _id: req.driver._id, deviceSessionId: null },
+        { $set: { deviceSessionId: fresh } },
+        { new: true }
+      ).select('+deviceSessionId').lean();
+      sid = doc ? doc.deviceSessionId : (await Driver.findById(req.driver._id).select('+deviceSessionId').lean()).deviceSessionId;
+    }
     ok(res, { deviceToken: signDevice(req.user, sid) });
   } catch (e) { next(e); }
 });
@@ -500,6 +515,17 @@ router.delete('/device-token', async (req, res, next) => {
   try {
     await Driver.updateOne({ _id: req.driver._id }, { $set: { fcmToken: null, deviceSessionId: null } });
     ok(res, { removed: true });
+  } catch (e) { next(e); }
+});
+
+/**
+ * "Tətbiq canlıdır" (koordinatsız): GPS hələ ölçmə verməyib. Native servis və JS mövqe olmayanda bunu göndərir —
+ * əvvəl belə sürücü 45 saniyəyə oflayn edilirdi. Cihaz tokeni ilə də işləyir.
+ */
+router.post('/heartbeat', async (req, res, next) => {
+  try {
+    await locationService.driverHeartbeat(req.driver);
+    ok(res, { alive: true, isOnline: !!req.driver.isOnline });
   } catch (e) { next(e); }
 });
 
@@ -916,7 +942,7 @@ router.post(
       }
       // Sorğu göndərilibsə sürücü oflayn olur: yeni sifariş gəlməsin
       if (req.driver.isOnline) {
-        await Driver.updateOne({ _id: req.driver._id }, { $set: { isOnline: false, onlineSince: null } });
+        await Driver.updateOne({ _id: req.driver._id }, { $set: presence.offlineSet(presence.REASON.DELETE_REQUEST) });
       }
       try {
         realtime.toAdmin('delete_request', { request, cityName: '' });

@@ -64,6 +64,7 @@ async function compute(lat, lng, settings) {
     ]),
     Driver.countDocuments({
       isOnline: true,
+      connectionLostAt: null,
       isActive: true,
       isVerified: true,
       currentOrderId: null,

@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { Driver, Customer, User, Vehicle, City, Rating } = require('../models');
+const { isReachable, presenceOf } = require('./driverPresence.service');
 
 /** Admin paneli üçün siyahıları oxunaqlı edən köməkçilər (ad, telefon, şəhər, nömrə nişanı). */
 
@@ -11,7 +12,7 @@ async function driverInfoMap(ids) {
   const uniq = [...new Set(ids.filter(Boolean).map(String))];
   if (!uniq.length) return new Map();
   const drivers = await Driver.find({ _id: { $in: uniq } })
-    .select('userId cityId vehicleId isVerified isActive isOnline ratingAvg deletedAt')
+    .select('userId cityId vehicleId isVerified isActive isOnline connectionLostAt offlineReason ratingAvg deletedAt')
     .populate('userId', 'firstName lastName phone deletedPhone')
     .lean();
   const cityIds = [...new Set(drivers.map((d) => d.cityId).filter(Boolean).map(String))];
@@ -36,7 +37,9 @@ async function driverInfoMap(ids) {
           ratingAvg: d.ratingAvg,
           isVerified: d.isVerified,
           isActive: d.isActive,
-          isOnline: d.isOnline,
+          isOnline: isReachable(d),
+          presence: presenceOf(d),
+          offlineReason: d.isOnline ? null : d.offlineReason || null,
           deleted: !!d.deletedAt,
         },
       ];

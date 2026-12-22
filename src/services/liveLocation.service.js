@@ -269,12 +269,42 @@ async function write(driverId, { lat, lng, accuracy, heading, speed, ts, fixAt, 
 const expireAt = new Map(); // id -> son EXPIRE vaxtı (bu prosesdə)
 
 /** Koordinat dəyişmədən "canlıdır" (heartbeat / zəif GPS). */
-async function touch(driverId, updatedAt) {
+/** Bu qədər fasilədən sonra gələn siqnalda sürücü axtarış çoxluğuna yenidən əlavə olunur (cleanup / remove onu silə bilərdi). */
+const REJOIN_AFTER_MS = 60_000;
+async function touch(driverId, updatedAt, prev = null) {
   const id = String(driverId);
-  await Promise.all([
-    run(['HSET', hashKey(id), 'up', updatedAt]),
-    run(['ZADD', ALIVE_KEY, 'XX', updatedAt, id]),
-  ]);
+  const cmds = [
+    ['HSET', hashKey(id), 'up', updatedAt],
+    ['ZADD', ALIVE_KEY, updatedAt, id],
+  ];
+  // Dayanmış maşın eyni ölçməni təkrar göndərir: GEO-dan silinmişdisə yeni GPS ölçməsinə qədər sifariş almırdı
+  if (prev && prev.lat != null && prev.lng != null && updatedAt - (prev.updatedAt || 0) > REJOIN_AFTER_MS) {
+    cmds.push(['GEOADD', GEO_KEY, prev.lng, prev.lat, id]);
+    cmds.push(['EXPIRE', hashKey(id), HASH_TTL_SEC]);
+  }
+  readCache.delete(id);
+  await runMany(cmds);
+}
+
+/** Koordinatsız "canlıdır" (GPS hələ yoxdur): yalnız canlılıq çoxluğu. */
+async function markAlive(driverId, at) {
+  await run(['ZADD', ALIVE_KEY, at, String(driverId)]);
+}
+
+let notReadySince = 0;
+/**
+ * Canlılıq məlumatı indi ETİBARSIZDIRMI? Redis işlədilir, amma cavab vermir: Mongo-dakı vaxtlar onlarla saniyə
+ * köhnə ola bilər, ona görə heç kim "bağlantı itib" elan edilmir. Redis uzun müddət yoxdursa bütün konumlar onsuz da
+ * birbaşa Mongo-ya yazılır və oradakı vaxt dəqiqdir — onda false qayıdır.
+ */
+function uncertain(now = Date.now()) {
+  if (switchedOff() || !redis.enabled('live') || ready()) {
+    notReadySince = 0;
+    return false;
+  }
+  if (versionChecked && !versionOk) return false; // köhnə Redis: rejim daimi olaraq Mongo-dur
+  if (!notReadySince) notReadySince = now;
+  return now - notReadySince < 2 * 60_000;
 }
 
 async function markPersisted(driverId, at) {
@@ -443,6 +473,8 @@ module.exports = {
   _clearReadCache: () => readCache.clear(),
   write,
   touch,
+  markAlive,
+  uncertain,
   markPersisted,
   shouldPersist,
   search,

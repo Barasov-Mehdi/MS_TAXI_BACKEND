@@ -14,6 +14,7 @@
 const { Order, Driver, PromoCode } = require('../models');
 const { OrderStatus } = require('../utils/orderStatus');
 const { AppError } = require('../utils/errors');
+const { tripPoint } = require('../utils/tripPoints');
 const { point } = require('../utils/geo');
 const pricingService = require('./pricing.service');
 const promoService = require('./promo.service');
@@ -37,11 +38,7 @@ function cleanStops(raw) {
   if (!Array.isArray(raw) || !raw.length) throw new AppError('INVALID_POINTS', 'Ən azı bir ünvan seçin', 400);
   if (raw.length > MAX_STOPS) throw new AppError('TOO_MANY_STOPS', `Ən çox ${MAX_STOPS} ünvan ola bilər`, 400);
   return raw.map((p) => {
-    const lat = Number(p && p.lat);
-    const lng = Number(p && p.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-      throw new AppError('INVALID_POINTS', 'Ünvanın koordinatı düzgün deyil', 400);
-    }
+    const { lat, lng } = tripPoint(p);
     return {
       lat,
       lng,

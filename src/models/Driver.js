@@ -14,6 +14,11 @@ const driverSchema = new mongoose.Schema(
     ratingAvg: { type: Number, default: 5 },
     ratingCount: { type: Number, default: 0 },
     onlineSince: { type: Date, default: null },
+    // Onlayn sessiya ≠ bağlantı (services/driverPresence.service.js): siqnal kəsiləndə yalnız bu sahə dolur, isOnline qalır
+    connectionLostAt: { type: Date, default: null },
+    // Niyə oflayndır: MANUAL | CONNECTION_LOST | ADMIN | DELETE_REQUEST. Yalnız CONNECTION_LOST avtomatik bərpa olunur.
+    offlineReason: { type: String, default: null },
+    autoOfflineAt: { type: Date, default: null },
     location: {
       type: { type: String, enum: ['Point'], default: 'Point' },
       coordinates: { type: [Number], default: [0, 0] },

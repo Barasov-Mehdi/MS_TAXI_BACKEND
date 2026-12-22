@@ -11,6 +11,7 @@ const { verifyAccess } = require('../utils/jwtKeys');
  */
 const DEVICE_ROUTES = [
   { method: 'POST', re: /^\/drivers\/location\/?$/ },
+  { method: 'POST', re: /^\/drivers\/heartbeat\/?$/ },
   { method: 'POST', re: /^\/drivers\/orders\/[0-9a-fA-F]{24}\/accept\/?$/ },
   { method: 'POST', re: /^\/drivers\/orders\/[0-9a-fA-F]{24}\/reject\/?$/ },
   { method: 'POST', re: /^\/drivers\/device-token\/?$/ },

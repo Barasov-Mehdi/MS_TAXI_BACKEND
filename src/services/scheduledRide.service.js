@@ -15,6 +15,7 @@
 const { ScheduledRide, Customer, User, Order } = require('../models');
 const { ensureUsername } = require('./username.service');
 const { AppError } = require('../utils/errors');
+const { tripPoint } = require('../utils/tripPoints');
 const { OrderStatus } = require('../utils/orderStatus');
 
 const OFFSET_MIN = Number(process.env.SCHEDULE_UTC_OFFSET_MIN || 240);
@@ -101,11 +102,7 @@ function computeNextRun(ride, from = new Date()) {
 const clip = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
 
 function toPoint(p) {
-  const lat = Number(p && p.lat);
-  const lng = Number(p && p.lng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
-    throw new AppError('INVALID_POINTS', 'Ünvanın koordinatı düzgün deyil', 400);
-  }
+  const { lat, lng } = tripPoint(p);
   return { lat, lng, label: clip(p.label, 200), address: clip(p.address, 300) };
 }
 
