@@ -84,7 +84,7 @@ function clean(body, { partial = false } = {}) {
   }
   if (has('logoUrl')) {
     out.logoUrl = str(b.logoUrl, 500);
-    if (!/^https:\/\/\S+$/i.test(out.logoUrl)) throw new Invalid('logoUrl', 'Loqo yüklənməyib (https ünvanı lazımdır)');
+    if (out.logoUrl && !/^https:\/\/\S+$/i.test(out.logoUrl)) throw new Invalid('logoUrl', 'Loqo ünvanı https olmalıdır');
   }
   if (has('brandColor')) {
     out.brandColor = str(b.brandColor, 7);
@@ -116,8 +116,8 @@ function clean(body, { partial = false } = {}) {
     out.tint = b.tint === undefined ? 'brand' : String(b.tint);
     if (!['brand', 'none'].includes(out.tint)) throw new Invalid('tint', 'Bina rəngi: brand və ya none');
   }
-  for (const k of ['showRoof', 'showSign', 'showPin']) {
-    if (has(k)) out[k] = b[k] === undefined ? true : !!b[k];
+  for (const [k, def] of [['showRoof', true], ['roofName', false], ['showSign', true], ['signName', true], ['showPin', true]]) {
+    if (has(k)) out[k] = b[k] === undefined ? def : !!b[k];
   }
   if (has('address')) out.address = str(b.address, 160);
   if (has('hours')) out.hours = str(b.hours, 200);
@@ -148,7 +148,7 @@ function toApp(d) {
   return {
     id: String(d._id),
     name: d.name,
-    logo: d.logoUrl,
+    logo: d.logoUrl || '',
     color: d.brandColor,
     lng: d.location.coordinates[0],
     lat: d.location.coordinates[1],
@@ -159,7 +159,13 @@ function toApp(d) {
     size: d.logoSizeM || 0,
     asp: d.logoAspect || 1,
     tint: d.tint === 'none' ? 'none' : 'brand',
-    show: { roof: d.showRoof !== false, sign: d.showSign !== false, pin: d.showPin !== false },
+    show: {
+      roof: d.showRoof !== false,
+      roofName: d.roofName === true,
+      sign: d.showSign !== false,
+      signName: d.signName !== false,
+      pin: d.showPin !== false,
+    },
     addr: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',
@@ -357,7 +363,9 @@ function adminView(d, stat) {
     logoAspect: d.logoAspect || 1,
     tint: d.tint === 'none' ? 'none' : 'brand',
     showRoof: d.showRoof !== false,
+    roofName: d.roofName === true,
     showSign: d.showSign !== false,
+    signName: d.signName !== false,
     showPin: d.showPin !== false,
     address: d.address || '',
     hours: d.hours || '',

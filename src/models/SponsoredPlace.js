@@ -21,7 +21,7 @@ const pointSchema = new mongoose.Schema(
 const sponsoredPlaceSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 60 },
-    logoUrl: { type: String, required: true, maxlength: 500 },
+    logoUrl: { type: String, default: '', maxlength: 500 }, // boş ola bilər (yalnız ad göstərilirsə)
     brandColor: { type: String, required: true, match: /^#[0-9a-fA-F]{6}$/ },
     location: { type: pointSchema, required: true },
     entrance: { type: pointSchema, default: undefined },
@@ -34,9 +34,13 @@ const sponsoredPlaceSchema = new mongoose.Schema(
     logoSizeM: { type: Number, default: 0, min: 0, max: 60 }, // 0 — avtomatik (binanın ölçüsünə görə)
     logoAspect: { type: Number, default: 1, min: 0.1, max: 10 }, // loqonun eni / hündürlüyü (avtomatik ölçü üçün)
     tint: { type: String, enum: ['brand', 'none'], default: 'brand' }, // bina markanın rəngində və ya xəritədəki kimi
-    // Nə göstərilsin (hər məkan üçün ayrıca): damda loqo, girişdə lövhə, uzaqdan nişan
+    // Nə göstərilsin (hər məkan üçün ayrıca, heç biri məcburi deyil):
+    //   dam: loqo (showRoof) və / və ya ad (roofName); giriş: loqo (showSign) və / və ya ad (signName); uzaqdan nişan
+    // Loqo + ad birlikdə olanda ad loqonun sağında.
     showRoof: { type: Boolean, default: true },
+    roofName: { type: Boolean, default: false },
     showSign: { type: Boolean, default: true },
+    signName: { type: Boolean, default: true },
     showPin: { type: Boolean, default: true },
     address: { type: String, default: '', maxlength: 160 },
     hours: { type: String, default: '', maxlength: 200 },

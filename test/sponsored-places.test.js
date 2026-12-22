@@ -89,6 +89,7 @@ beforeEach(() => {
 test('doğrulama: rəng, loqo, yer, tarix, kontur', () => {
   expect(() => svc.clean({ ...base(), brandColor: 'red' })).toThrow(svc.Invalid);
   expect(() => svc.clean({ ...base(), logoUrl: 'http://x' })).toThrow(/Loqo/);
+  expect(svc.clean({ ...base(), logoUrl: '' }).logoUrl).toBe(''); // yalnız ad göstərilə bilər
   expect(() => svc.clean({ ...base(), lat: 0, lng: 0 })).toThrow(/yeri/);
   expect(() => svc.clean({ ...base(), endAt: base().startAt })).toThrow(/Bitmə/);
   expect(() => svc.clean({ ...base(), footprint: [[49.86, 40.40], [49.87, 40.40]] })).toThrow(/3–60/);
@@ -98,7 +99,8 @@ test('doğrulama: rəng, loqo, yer, tarix, kontur', () => {
   expect(ok.location.coordinates).toEqual([49.8671, 40.4093]);
   expect(() => svc.clean({ ...base(), tint: 'qırmızı' })).toThrow(/Bina rəngi/);
   expect(svc.clean({ ...base(), tint: 'none', logoAspect: 3.5 })).toMatchObject({ tint: 'none', logoAspect: 3.5 });
-  expect(svc.clean({ ...base(), showRoof: false, showPin: 0 })).toMatchObject({ showRoof: false, showPin: false, showSign: true });
+  expect(svc.clean({ ...base(), showRoof: false, showPin: 0 })).toMatchObject({ showRoof: false, showPin: false, showSign: true, roofName: false, signName: true });
+  expect(svc.clean({ ...base(), roofName: true, signName: false })).toMatchObject({ roofName: true, signName: false });
 });
 
 test('admin: yaradır, siyahıda status = running; müştəriyə daxili qeyd getmir', async () => {
@@ -111,7 +113,7 @@ test('admin: yaradır, siyahıda status = running; müştəriyə daxili qeyd get
   const c = await request(app).get('/customers/sponsored-places');
   expect(c.status).toBe(200);
   const item = c.body.data.items[0];
-  expect(item).toMatchObject({ name: 'Kontakt Home', color: '#E6194B', lat: 40.4093, lng: 49.8671, addr: 'Nizami küç. 10', tint: 'brand', asp: 1, show: { roof: true, sign: true, pin: true } });
+  expect(item).toMatchObject({ name: 'Kontakt Home', color: '#E6194B', lat: 40.4093, lng: 49.8671, addr: 'Nizami küç. 10', tint: 'brand', asp: 1, show: { roof: true, roofName: false, sign: true, signName: true, pin: true } });
   expect(JSON.stringify(c.body)).not.toContain('müqavilə');
 });
 
