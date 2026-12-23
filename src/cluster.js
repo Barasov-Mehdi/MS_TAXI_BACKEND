@@ -29,6 +29,11 @@ function workerCount() {
   return Math.max(1, Math.min(cores, Math.floor(memMb / WORKER_MEM_MB)));
 }
 
+/** Bir prosesin heap limiti (MB): yaddaşın yarısı proseslər arasında (qalanı bufer və soketlər üçün), ən çox 4096. */
+function heapLimitMb(memMb, n) {
+  return Math.max(256, Math.min(4096, Math.floor(memMb / 2 / n)));
+}
+
 if (cluster.isPrimary) {
   const n = workerCount();
   if (n <= 1) {
@@ -40,6 +45,13 @@ if (cluster.isPrimary) {
     let firstReady = false;
     const restarts = new Map(); // slot -> son yenidən açılmaların vaxtları
     const slotOf = new Map(); // worker.id -> slot
+
+    // Yaddaş limiti hər prosesə ayrıca: Heroku-da Node dyno-nun limitini görmür (böyük ana maşına görə hesablayır) və zibili
+    // gec yığır. 1 saatlıq yük testində RAM 490 → 930 MB qalxmışdı (canlı yaddaş isə ~100 MB idi). Tək prosesdə Procfile verir.
+    const memMb = Number(process.env.MEMORY_AVAILABLE) || Math.floor(os.totalmem() / 1048576);
+    cluster.setupPrimary({
+      execArgv: [...process.execArgv.filter((a) => !/^--max[-_]old[-_]space[-_]size/.test(a)), `--max-old-space-size=${heapLimitMb(memMb, n)}`],
+    });
 
     const fork = (slot) => {
       // BARAS_WORKERS_EFFECTIVE: soket limiti (utils/overload) dyno yaddaşını proseslər arasında bölür
@@ -88,4 +100,4 @@ if (cluster.isPrimary) {
   require('./server').main();
 }
 
-module.exports = { workerCount };
+module.exports = { workerCount, heapLimitMb };
