@@ -184,6 +184,28 @@ function stageTimer() {
   };
 }
 
+const PICKUP_LOOKUP_MS = 1200;
+/**
+ * Götürülmə yerinin mətni. Müştərinin telefonunda ünvan hələ tapılmamışdısa (zəif internet) sifariş yalnız "Cari məkan"
+ * yazısı ilə gəlirdi: sürücü və ofis harada gözləyəcəyini oxuya bilmirdi. İndi ünvan öz bazamızdan koordinata görə tapılır.
+ * Tapılmasa / gecikərsə sifariş olduğu kimi yaradılır — heç vaxt sifarişi dayandırmır.
+ */
+async function resolvePickupText(pickup) {
+  const label = pickup.label ? String(pickup.label).slice(0, 200) : '';
+  const address = pickup.address ? String(pickup.address).slice(0, 300) : '';
+  if (address) return { label, address };
+  let timer;
+  const found = await Promise.race([
+    Promise.resolve()
+      .then(() => require('./knownPlace.service').reverse({ lat: Number(pickup.lat), lng: Number(pickup.lng) }))
+      .catch(() => null),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), PICKUP_LOOKUP_MS); }),
+  ]);
+  clearTimeout(timer);
+  if (!found || !found.label) return { label, address };
+  return { label: String(found.label).slice(0, 200), address: String(found.address || found.label).slice(0, 300) };
+}
+
 async function createOrderUnlocked({
   customer,
   user,
@@ -247,6 +269,8 @@ async function createOrderUnlocked({
 
   // Bir-birindən asılı olmayan oxumalar PARALEL (əvvəl ~10 sorğu ardıcıl gedirdi: yük altında hər biri
   // növbə gözlədiyindən sifariş yaratma p95 saniyələrə çıxırdı).
+  // Oxunuşlarla paralel gedir: sifarişi demək olar gecikdirmir
+  const pickupTextP = syncError ? Promise.resolve({ label: '', address: '' }) : resolvePickupText(pickup);
   const [active, metrics, demandMultiplier, pendingFees, dispatchFields, orderCity, settings] = await Promise.all([
     activeP,
     syncError ? null : pricingService.resolveTripMetricsAsync({
@@ -268,6 +292,7 @@ async function createOrderUnlocked({
     usernameP,
   ]);
   timer.mark('reads');
+  const pickupText = await pickupTextP;
   if (active) throw new AppError('ACTIVE_ORDER_EXISTS', 'Customer already has an active order', 409);
   if (syncError) throw syncError;
   const { distanceMeters, durationMin } = metrics;
@@ -302,8 +327,8 @@ async function createOrderUnlocked({
         cityId: orderCity ? orderCity.id : null,
         status: OrderStatus.SEARCHING_DRIVER,
         pickup: point(pickup.lng, pickup.lat),
-        pickupAddress: pickup.address ? String(pickup.address).slice(0, 300) : '',
-        pickupLabel: pickup.label ? String(pickup.label).slice(0, 200) : '',
+        pickupAddress: pickupText.address,
+        pickupLabel: pickupText.label,
         destination: point(destination.lng, destination.lat),
         distanceMeters,
         durationMin,
@@ -1404,6 +1429,7 @@ async function adminReassign({ order, newDriverId, adminUser, reason }) {
 
 module.exports = {
   cleanPassenger,
+  resolvePickupText,
   createOrder,
   acceptOrder,
   rejectOrder,
