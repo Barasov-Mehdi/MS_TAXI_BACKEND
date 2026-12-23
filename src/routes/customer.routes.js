@@ -564,19 +564,23 @@ router.get('/orders/:id/cancel-fee', async (req, res, next) => {
   try {
     const order = await Order.findOne({ _id: req.params.id, customerId: req.customer._id });
     if (!order) throw new AppError('ORDER_NOT_FOUND', 'Order not found', 404);
-    const fee = await feesService.cancellationFeeFor(order, await getSettings());
+    const fee = await feesService.cancellationFeeFor(order, await getSettings(), feesService.cancelPressedAt(order, req.query.agoMs));
     ok(res, { amountMinor: fee.amountMinor, reason: fee.reason, freeUntil: fee.freeUntil, feeMinor: fee.feeMinor || fee.amountMinor });
   } catch (e) { next(e); }
 });
 
 router.post(
   '/orders/:id/cancel',
-  validated(Joi.object({ reason: Joi.string().trim().allow('', null).max(300) })),
+  validated(Joi.object({
+    reason: Joi.string().trim().allow('', null).max(300),
+    // İnternetsiz basılmış ləğv: neçə ms əvvəl basılıb (haqq həmin ana görə hesablanır)
+    requestedAgoMs: Joi.number().min(0).allow(null),
+  })),
   async (req, res, next) => {
     try {
       const order = await Order.findOne({ _id: req.params.id, customerId: req.customer._id });
       if (!order) throw new AppError('ORDER_NOT_FOUND', 'Order not found', 404);
-      const cancelled = await orderService.cancelOrder({ order, user: req.user, role: 'CUSTOMER', reason: req.body.reason || undefined });
+      const cancelled = await orderService.cancelOrder({ order, user: req.user, role: 'CUSTOMER', reason: req.body.reason || undefined, requestedAgoMs: req.body.requestedAgoMs || 0 });
       ok(res, {
         order: publicOrder(cancelled),
         cancellationFeeMinor: (cancelled && cancelled.cancellationFee && cancelled.cancellationFee.amountMinor) || 0,

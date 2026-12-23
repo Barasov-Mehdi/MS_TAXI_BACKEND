@@ -1004,7 +1004,7 @@ async function stopTrip({ orderId, driver, user, reason, latitude, longitude, do
   return { order: done, chargedMinor, traveledMeters, originalPriceMinor: original, newOrderId: newOrder ? newOrder._id : null };
 }
 
-async function cancelOrder({ order, user, role, reason }) {
+async function cancelOrder({ order, user, role, reason, requestedAgoMs = 0 }) {
   // Səfər başlayıb (sərnişin maşındadır): sürücü sifarişi ləğv edə bilməz. Problem varsa "Problem bildir"
   // ilə admina xəbər verir, lazım olsa admin ləğv edir.
   if (role === 'DRIVER' && order.status === OrderStatus.TRIP_STARTED) {
@@ -1088,7 +1088,7 @@ async function cancelOrder({ order, user, role, reason }) {
   let fee = { amountMinor: 0, reason: null };
   if (role === 'CUSTOMER' && order.driverId) {
     try {
-      fee = await feesService.cancellationFeeFor(order, await getSettings());
+      fee = await feesService.cancellationFeeFor(order, await getSettings(), feesService.cancelPressedAt(order, requestedAgoMs));
     } catch (e) {
       console.error('[cancel] fee calc failed', e && e.message);
     }

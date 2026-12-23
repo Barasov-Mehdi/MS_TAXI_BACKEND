@@ -36,6 +36,17 @@ async function ruleFor(order) {
  * Müştəri İNDİ ləğv etsə tutulacaq haqq. { amountMinor, reason, freeUntil }
  * freeUntil: pulsuz ləğvin bitmə vaxtı (tətbiqdə geri sayım üçün), haqq yoxdursa null.
  */
+const MAX_CANCEL_DELAY_MS = 10 * 60 * 1000;
+/**
+ * Müştəri "Ləğv et"i internetsiz basıb, istək sonra çatıb: haqq basılan ana görə hesablanır (həmin anda pulsuz idisə pulsuz).
+ * Telefonun saatı səhv ola bilər deyə tarix yox, keçən müddət (ms) göndərilir. Sifarişdən əvvələ və 10 dəq-dən geriyə getmir.
+ */
+function cancelPressedAt(order, agoMs, now = new Date()) {
+  const ago = Math.min(MAX_CANCEL_DELAY_MS, Math.max(0, Number(agoMs) || 0));
+  const created = order && order.createdAt ? new Date(order.createdAt).getTime() : 0;
+  return new Date(Math.max(created, now.getTime() - ago));
+}
+
 async function cancellationFeeFor(order, settings = {}, now = new Date()) {
   const none = { amountMinor: 0, reason: null, freeUntil: null };
   if (!order || !order.driverId || !FEE_STATUSES.has(order.status)) return none;
@@ -45,7 +56,9 @@ async function cancellationFeeFor(order, settings = {}, now = new Date()) {
   const freeMs = Math.max(0, Number(settings.freeCancelSeconds ?? 120)) * 1000;
   const acceptedAt = order.acceptedAt ? new Date(order.acceptedAt).getTime() : null;
   const freeUntil = acceptedAt ? new Date(acceptedAt + freeMs) : null;
-  if (order.status === OrderStatus.DRIVER_ARRIVED) return { amountMinor: fee, reason: 'DRIVER_ARRIVED', freeUntil };
+  // `now` = müştərinin "Ləğv et" basdığı an: sürücü ondan SONRA çatıbsa "çatıb" sayılmır
+  const arrivedLater = order.arrivedAt && new Date(order.arrivedAt).getTime() > now.getTime();
+  if (order.status === OrderStatus.DRIVER_ARRIVED && !arrivedLater) return { amountMinor: fee, reason: 'DRIVER_ARRIVED', freeUntil };
   if (acceptedAt && now.getTime() > acceptedAt + freeMs) return { amountMinor: fee, reason: 'LATE_CANCEL', freeUntil };
   return { amountMinor: 0, reason: null, freeUntil, feeMinor: fee };
 }
@@ -129,6 +142,7 @@ async function settleCollectedFees(order, collectingDriverId, session) {
 module.exports = {
   FEE_STATUSES,
   cancellationFeeFor,
+  cancelPressedAt,
   waitingFeeFor,
   pendingFeesOf,
   sumFees,
