@@ -6,7 +6,7 @@
  * (sms.service) gündəlik və dəqiqəlik sayğacları yoxlayır:
  *
  *   SMS_PHONE_DAILY_LIMIT   bir nömrəyə gündə ən çox SMS          (default 8)
- *   SMS_IP_DAILY_LIMIT      bir IP-dən gündə ən çox SMS           (default 20)
+ *   SMS_IP_DAILY_LIMIT      bir IP-dən gündə ən çox SMS           (default 300; mobil operatorda minlərlə müştəri eyni IP-dədir)
  *   SMS_MINUTE_LIMIT        bütün sistem üzrə dəqiqədə ən çox SMS  (default 60)  — ani hücumu dayandırır
  *   SMS_DAILY_LIMIT         bütün sistem üzrə gündə ən çox SMS     (default 3000) — fakturanın tavanı
  *   SMS_IP_ALLOWLIST        limitdən azad IP-lər (vergüllə; məs. ofis)
@@ -21,7 +21,7 @@ const { AppError } = require('../utils/errors');
 const num = (v, d) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : d);
 const limits = () => ({
   phoneDaily: num(process.env.SMS_PHONE_DAILY_LIMIT, 8),
-  ipDaily: num(process.env.SMS_IP_DAILY_LIMIT, 20),
+  ipDaily: num(process.env.SMS_IP_DAILY_LIMIT, 300),
   minute: num(process.env.SMS_MINUTE_LIMIT, 60),
   daily: num(process.env.SMS_DAILY_LIMIT, 3000),
 });

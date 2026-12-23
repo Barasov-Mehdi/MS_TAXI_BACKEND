@@ -28,7 +28,7 @@ const referralService = require('../services/referral.service');
 const routeChange = require('../services/routeChange.service');
 const feesService = require('../services/fees.service');
 const { getSettings } = require('../services/settings.service');
-const { isActive } = require('../utils/orderStatus');
+const { isActive, isOngoing } = require('../utils/orderStatus');
 const { tripPoint, assertDistinctLegs } = require('../utils/tripPoints');
 const rateLimit = require('express-rate-limit');
 const { makeStore } = require('../utils/rateLimitStore');
@@ -449,7 +449,7 @@ router.get('/orders', async (req, res, next) => {
     const orders = rows.map((o) => {
       const drv = o.driverId ? driverById.get(String(o.driverId)) || null : null;
       return publicOrder(o, {
-        driver: drv ? { ...drv, phone: isActive(o.status) ? drv.phone : undefined } : null,
+        driver: drv ? { ...drv, phone: isOngoing(o.status) ? drv.phone : undefined } : null,
         myRating: scoreByOrder.get(String(o._id)) || null,
         complaint: complaintByOrder.get(String(o._id)) || null,
       });

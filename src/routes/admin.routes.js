@@ -816,10 +816,12 @@ router.patch('/issues/:id', async (req, res, next) => {
 
 // =============================================================== Jurnal
 
-router.get('/audit-logs', async (req, res) => {
-  // Regional admin yalnız öz əməliyyatlarını görür
-  const q = scopeOf(req).isSuper ? {} : { actorId: req.user._id };
-  ok(res, { logs: await AuditLog.find(q).sort({ createdAt: -1 }).limit(200) });
+router.get('/audit-logs', async (req, res, next) => {
+  try {
+    // Regional admin yalnız öz əməliyyatlarını görür
+    const q = scopeOf(req).isSuper ? {} : { actorId: req.user._id };
+    ok(res, { logs: await AuditLog.find(q).sort({ createdAt: -1 }).limit(200) });
+  } catch (e) { next(e); }
 });
 
 // =============================================================== Hesabı bağla / aç
@@ -1136,8 +1138,10 @@ router.patch('/pricing-rules/:id', requireSuperAdmin, async (req, res, next) => 
   } catch (e) { next(e); }
 });
 
-router.get('/promo-codes', requireSuperAdmin, async (req, res) => {
-  ok(res, { promos: await PromoCode.find() });
+router.get('/promo-codes', requireSuperAdmin, async (req, res, next) => {
+  try {
+    ok(res, { promos: await PromoCode.find() });
+  } catch (e) { next(e); }
 });
 
 router.post('/promo-codes', requireSuperAdmin, async (req, res, next) => {
@@ -1161,8 +1165,10 @@ router.patch('/promo-codes/:id', requireSuperAdmin, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-router.get('/settings', requireSuperAdmin, async (req, res) => {
-  ok(res, { settings: await getSettings() });
+router.get('/settings', requireSuperAdmin, async (req, res, next) => {
+  try {
+    ok(res, { settings: await getSettings() });
+  } catch (e) { next(e); }
 });
 
 router.patch('/settings', requireSuperAdmin, async (req, res, next) => {

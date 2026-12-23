@@ -313,26 +313,55 @@ const ACTIVE_EXCLUDE = [
   OrderStatus.EXPIRED,
 ];
 
+/**
+ * Siyahını məhdud paralelliklə emal edir. Əvvəl planlar bir-bir icra olunurdu və hər 20 san-də ən çox 50 plan
+ * götürülürdü (dəqiqədə 150): səhər 08:00-a yığılan planların çoxu 10 dəqiqədən gec qalıb "vaxtında verilmədi" olurdu.
+ */
+const PARALLEL = Number(process.env.SCHEDULE_PARALLEL || 10);
+const BATCH = 200;
+const MAX_BATCHES = 50;
+async function eachLimited(list, fn) {
+  let i = 0;
+  const worker = async () => {
+    while (i < list.length) {
+      const item = list[i];
+      i += 1;
+      // eslint-disable-next-line no-await-in-loop
+      await fn(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL, list.length) }, worker));
+}
+
 async function sendReminders(now = new Date()) {
-  const rows = await ScheduledRide.find({
-    active: true,
-    nextRunAt: { $gt: now, $lte: new Date(now.getTime() + REMIND_MS) },
-    $expr: { $ne: ['$remindedFor', '$nextRunAt'] },
-  })
-    .limit(100)
-    .lean();
-  for (const r of rows) {
-    const claimed = await ScheduledRide.updateOne(
-      { _id: r._id, nextRunAt: r.nextRunAt, remindedFor: r.remindedFor },
-      { $set: { remindedFor: r.nextRunAt } }
-    );
-    const modified = claimed.modifiedCount !== undefined ? claimed.modifiedCount : claimed.nModified;
-    if (!modified) continue;
-    // Plan elə indi yaradılıbsa xatırlatmanın mənası yoxdur
-    if (r.createdAt && r.nextRunAt - new Date(r.createdAt) < REMIND_MS) continue;
-    await pushTo(r, 'reminder', r.nextRunAt);
+  let total = 0;
+  for (let b = 0; b < MAX_BATCHES; b += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const rows = await ScheduledRide.find({
+      active: true,
+      nextRunAt: { $gt: now, $lte: new Date(now.getTime() + REMIND_MS) },
+      $expr: { $ne: ['$remindedFor', '$nextRunAt'] },
+    })
+      .limit(BATCH)
+      .lean();
+    // eslint-disable-next-line no-await-in-loop
+    await eachLimited(rows, (r) => remindOne(r).catch((e) => console.error('[schedule] xatırlatma', String(r._id), e && e.message)));
+    total += rows.length;
+    if (rows.length < BATCH) break;
   }
-  return rows.length;
+  return total;
+}
+
+async function remindOne(r) {
+  const claimed = await ScheduledRide.updateOne(
+    { _id: r._id, nextRunAt: r.nextRunAt, remindedFor: r.remindedFor },
+    { $set: { remindedFor: r.nextRunAt } }
+  );
+  const modified = claimed.modifiedCount !== undefined ? claimed.modifiedCount : claimed.nModified;
+  if (!modified) return;
+  // Plan elə indi yaradılıbsa xatırlatmanın mənası yoxdur
+  if (r.createdAt && r.nextRunAt - new Date(r.createdAt) < REMIND_MS) return;
+  await pushTo(r, 'reminder', r.nextRunAt);
 }
 
 /** Bir planın icrası (artıq atomik götürülüb). */
@@ -393,28 +422,41 @@ async function runOne(ride, runAt, now) {
 }
 
 async function processDue(now = new Date()) {
-  const due = await ScheduledRide.find({ active: true, nextRunAt: { $ne: null, $lte: now } })
-    .sort({ nextRunAt: 1 })
-    .limit(50)
-    .lean();
   const results = [];
-  for (const r of due) {
-    const runAt = new Date(r.nextRunAt);
-    // Həftəlik: növbəti icra (server uzun müddət dayanıbsa keçmiş günlər üst-üstə yığılmasın - "indi"dən sonra)
-    const next = r.repeat === 'weekly' ? computeNextRun(r, new Date(Math.max(now.getTime(), runAt.getTime()))) : null;
-    const claimed = await ScheduledRide.findOneAndUpdate(
-      { _id: r._id, active: true, nextRunAt: r.nextRunAt },
-      { $set: { nextRunAt: next, active: !!next, lastRunAt: now, remindedFor: null } },
-      { new: false }
-    );
-    if (!claimed) continue; // başqa instansiya götürdü
-    try {
-      results.push(await runOne(r, runAt, now));
-    } catch (e) {
-      console.error('[schedule] icra xətası', String(r._id), e && e.message);
-    }
+  const startedAt = Date.now();
+  for (let b = 0; b < MAX_BATCHES; b += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const due = await ScheduledRide.find({ active: true, nextRunAt: { $ne: null, $lte: now } })
+      .sort({ nextRunAt: 1 })
+      .limit(BATCH)
+      .lean();
+    // Uzun növbədə gecikmə hər planın öz icra anına görə hesablanır
+    // eslint-disable-next-line no-await-in-loop
+    await eachLimited(due, async (r) => {
+      const at = new Date(now.getTime() + (Date.now() - startedAt));
+      try {
+        const res = await claimAndRun(r, at);
+        if (res) results.push(res);
+      } catch (e) {
+        console.error('[schedule] icra xətası', String(r._id), e && e.message);
+      }
+    });
+    if (due.length < BATCH) break;
   }
   return results;
+}
+
+async function claimAndRun(r, now) {
+  const runAt = new Date(r.nextRunAt);
+  // Həftəlik: növbəti icra (server uzun müddət dayanıbsa keçmiş günlər üst-üstə yığılmasın - "indi"dən sonra)
+  const next = r.repeat === 'weekly' ? computeNextRun(r, new Date(Math.max(now.getTime(), runAt.getTime()))) : null;
+  const claimed = await ScheduledRide.findOneAndUpdate(
+    { _id: r._id, active: true, nextRunAt: r.nextRunAt },
+    { $set: { nextRunAt: next, active: !!next, lastRunAt: now, remindedFor: null } },
+    { new: false }
+  );
+  if (!claimed) return null; // başqa instansiya götürdü
+  return runOne(r, runAt, now);
 }
 
 let timer = null;

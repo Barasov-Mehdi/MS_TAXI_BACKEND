@@ -30,14 +30,21 @@ const limiterOpts = (max) => ({
   handler: (req, res, next) =>
     next(new AppError('TOO_MANY_REQUESTS', 'Çox sorğu göndərildi, bir az sonra yenidən cəhd edin', 429)),
 });
-const otpRequestLimiter = rateLimit({ ...limiterOpts(10), store: makeStore('otpRequestLimiter'), passOnStoreError: true });
-const otpVerifyLimiter = rateLimit({ ...limiterOpts(30), store: makeStore('otpVerifyLimiter'), passOnStoreError: true });
+// DİQQƏT (CGNAT): mobil operatorda minlərlə müştəri EYNİ IP ilə çıxır. IP limiti aşağı olanda (10 / 15 dəq) bir
+// operatorun 11-ci müştərisi qeydiyyatdan keçə bilmirdi. Hücumdan əsas qoruma nömrə üzrədir: otp.service (təkrar
+// göndərmə fasiləsi, saatlıq say, səhv cəhd kilidi) və smsGuard (gündəlik / dəqiqəlik tavan). Env ilə dəyişdirilə bilər.
+const ipMax = (name, d) => {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? n : d;
+};
+const otpRequestLimiter = rateLimit({ ...limiterOpts(ipMax('OTP_REQUEST_IP_LIMIT', 100)), store: makeStore('otpRequestLimiter'), passOnStoreError: true });
+const otpVerifyLimiter = rateLimit({ ...limiterOpts(ipMax('OTP_VERIFY_IP_LIMIT', 300)), store: makeStore('otpVerifyLimiter'), passOnStoreError: true });
 // Parol endpoint-ləri: IP üzrə + nömrə üzrə ayrıca limit (brute-force / SMS spam).
 const phoneKey = (req) => `ph:${String((req.body && req.body.phone) || '').replace(/\D/g, '').slice(-9)}`;
-const loginIpLimiter = rateLimit({ ...limiterOpts(60), skipSuccessfulRequests: true, store: makeStore('loginIpLimiter'), passOnStoreError: true });
+const loginIpLimiter = rateLimit({ ...limiterOpts(ipMax('LOGIN_IP_LIMIT', 200)), skipSuccessfulRequests: true, store: makeStore('loginIpLimiter'), passOnStoreError: true });
 const loginPhoneLimiter = rateLimit({ ...limiterOpts(10), skipSuccessfulRequests: true, keyGenerator: phoneKey, store: makeStore('loginPhoneLimiter'), passOnStoreError: true });
-const registerLimiter = rateLimit({ ...limiterOpts(10), windowMs: 60 * 60 * 1000, store: makeStore('registerLimiter'), passOnStoreError: true });
-const resetIpLimiter = rateLimit({ ...limiterOpts(20), store: makeStore('resetIpLimiter'), passOnStoreError: true });
+const registerLimiter = rateLimit({ ...limiterOpts(ipMax('REGISTER_IP_LIMIT', 100)), windowMs: 60 * 60 * 1000, store: makeStore('registerLimiter'), passOnStoreError: true });
+const resetIpLimiter = rateLimit({ ...limiterOpts(ipMax('RESET_IP_LIMIT', 100)), store: makeStore('resetIpLimiter'), passOnStoreError: true });
 const resetPhoneLimiter = rateLimit({ ...limiterOpts(10), keyGenerator: phoneKey, store: makeStore('resetPhoneLimiter'), passOnStoreError: true });
 
 const phoneField = Joi.string().required().custom((v, helpers) => {

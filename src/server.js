@@ -16,7 +16,6 @@ const { seedDefaults } = require('./services/settings.service');
 const { startDispatchLoop, stopDispatchLoop } = require('./queues/dispatchLoop');
 const leaderLock = require('./utils/leaderLock');
 const { makeStore } = require('./utils/rateLimitStore');
-const { verifyAccess } = require('./utils/jwtKeys');
 
 const app = express();
 // Heroku (and most reverse proxies) sets X-Forwarded-For. express-rate-limit
@@ -50,25 +49,10 @@ app.use(overload.httpMiddleware);
 // Limit giriş etmiş istifadəçi üzrə hesablanır (token imzası yoxlanılır). Mobil operatorlarda (CGNAT) onlarla sürücü
 // eyni IP ilə çıxır və hər sürücü tətbiqi dəqiqədə ~25 sorğu göndərir: yalnız IP üzrə limit hamısını bloklayardı.
 // Token yoxdursa/etibarsızdırsa IP üzrə qalır.
-const globalKey = (req) => {
-  const h = req.headers.authorization || '';
-  if (h.startsWith('Bearer ')) {
-    try {
-      const { sub } = verifyAccess(h.slice(7));
-      if (sub) return `u:${sub}`;
-    } catch (_) {
-      try {
-        // Native cihaz tokeni (ekran kilidli halda mövqe / qəbul)
-        const { sub } = verifyAccess(h.slice(7), ':device');
-        if (sub) return `u:${sub}`;
-      } catch (__) { /* IP-yə düş */ }
-    }
-  }
-  return `ip:${req.ip}`;
-};
+const { globalKey, globalMax } = require('./utils/globalLimit');
 app.use(rateLimit({
   windowMs: 60_000,
-  max: 300,
+  max: globalMax,
   keyGenerator: globalKey,
   // Redis varsa bütün instansiyalar üçün vahid sayğac; Redis müvəqqəti əlçatan deyilsə sorğular bloklanmır
   store: makeStore('global'),

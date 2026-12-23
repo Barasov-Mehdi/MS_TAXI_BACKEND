@@ -264,10 +264,15 @@ async function logout(refreshToken) {
     await Driver.updateOne({ userId: row.userId }, { $set: { deviceSessionId: null } }).catch(() => {});
     // Aktiv sessiyadan çıxılıb: onun access tokenləri də dərhal keçməsin
     if (row.sessionId) {
-      await User.updateOne(
+      const ended = await User.updateOne(
         { _id: row.userId, activeSessionId: row.sessionId },
         { $set: { activeSessionId: endedSessionId() } }
-      ).catch(() => {});
+      ).catch(() => null);
+      // Çıxış edilmiş telefona bildiriş getməsin. Yalnız BU sessiya aktiv idisə: köhnə telefonun gecikmiş çıxışı
+      // yeni telefonun bildiriş tokenini silməsin.
+      if (ended && ended.modifiedCount) {
+        await Driver.updateOne({ userId: row.userId }, { $set: { fcmToken: null } }).catch(() => {});
+      }
     }
   }
 }

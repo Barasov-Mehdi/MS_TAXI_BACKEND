@@ -18,6 +18,10 @@ jest.mock('../src/services/otp.service', () => ({
     }
   }),
 }));
+jest.mock('../src/services/intercity/intercity.service', () => ({
+  assertNoStartedBooking: jest.fn(async () => {}),
+  releaseCustomerBookings: jest.fn(async () => 0),
+}));
 jest.mock('../src/models', () => ({
   User: {
     findOne: jest.fn(async (q) => (mockUser && q.phone === mockUser.phone ? mockUser : null)),

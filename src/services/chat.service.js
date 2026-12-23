@@ -3,7 +3,18 @@ const { AppError } = require('../utils/errors');
 const realtime = require('../websocket/emitter');
 const pushService = require('./push.service');
 
+const { isOngoing } = require('../utils/orderStatus');
+
 const MAX_MESSAGE_LENGTH = 1000;
+// Sifariş bitdikdən / ləğv olunduqdan sonra bu müddət yazışmaq olar (unudulan əşya üçün), sonra çat bağlanır:
+// sürücü köhnə müştərisinə (və əksinə) aylar sonra yaza bilməsin.
+const CHAT_OPEN_AFTER_MS = Number(process.env.CHAT_OPEN_AFTER_HOURS || 24) * 3600 * 1000;
+
+function chatClosed(order, now = Date.now()) {
+  if (!order || !order.status || isOngoing(order.status)) return false;
+  const end = order.completedAt || order.cancelledAt || order.updatedAt;
+  return Boolean(end) && now - new Date(end).getTime() > CHAT_OPEN_AFTER_MS;
+}
 
 /**
  * Sifarişin iki tərəfi: sərnişin və təyin olunmuş sürücü (User id-ləri ilə).
@@ -45,6 +56,7 @@ async function sendMessage({ orderId, senderUser, message, clientMessageId }) {
 
   const { order, customerUserId, driverUserId } = await assertParticipant(orderId, senderUser);
   if (!driverUserId) throw new AppError('NO_DRIVER', 'Sürücü təyin olunmayıb', 409);
+  if (chatClosed(order)) throw new AppError('CHAT_CLOSED', 'Səfər çoxdan bitib, söhbət bağlıdır. Dəstəyə yazın', 409);
   const me = String(senderUser._id);
   const receiverId = me === customerUserId ? driverUserId : customerUserId;
 
@@ -107,4 +119,4 @@ async function listMessages(orderId, user) {
   return Message.find({ orderId: order._id }).sort({ createdAt: 1 }).limit(500).lean();
 }
 
-module.exports = { sendMessage, listMessages, assertParticipant, MAX_MESSAGE_LENGTH };
+module.exports = { chatClosed, sendMessage, listMessages, assertParticipant, MAX_MESSAGE_LENGTH };

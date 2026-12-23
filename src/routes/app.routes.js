@@ -22,8 +22,8 @@ const limiter = (max) => rateLimit({
   validate: { trustProxy: true },
   handler: (req, res, next) => next(new AppError('TOO_MANY_REQUESTS', 'Çox sorğu göndərildi, bir az sonra yenidən cəhd edin', 429)),
 });
-const deletionRequestLimiter = limiter(6);
-const deletionConfirmLimiter = limiter(20);
+const deletionRequestLimiter = limiter(30); // CGNAT: bir IP-də çoxlu müştəri; nömrə üzrə limit otp.service-dədir
+const deletionConfirmLimiter = limiter(100);
 
 function body(schema) {
   return (req, res, next) => {

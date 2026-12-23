@@ -1,6 +1,6 @@
 const { Customer, User, Order, SavedPlace, ScheduledRide, RefreshToken, AuditLog } = require('../models');
 const { AppError } = require('../utils/errors');
-const { isActive } = require('../utils/orderStatus');
+const { isOngoing } = require('../utils/orderStatus');
 const avatarService = require('./avatar.service');
 
 /**
@@ -23,9 +23,15 @@ async function deleteCustomerAccount({ user, customer, reason = '', ip = null })
 
   // Aktiv sifariş: səfər bitməli və ya ləğv olunmalıdır
   const recent = await Order.find({ customerId: customer._id }).sort({ createdAt: -1 }).limit(20).select('status').lean();
-  if (recent.some((o) => isActive(o.status))) {
+  if (recent.some((o) => isOngoing(o.status))) {
     throw new AppError('ACTIVE_ORDER', 'Aktiv sifarişiniz var. Əvvəlcə səfəri bitirin və ya sifarişi ləğv edin', 409);
   }
+
+  // Şəhərlərarası səfərdə tutduğu yerlər: əvvəl silinmiş hesabın adına dolu qalırdı (sürücü yeri sata bilmirdi)
+  // eslint-disable-next-line global-require
+  const intercity = require('./intercity/intercity.service');
+  await intercity.assertNoStartedBooking(customer._id);
+  await intercity.releaseCustomerBookings(customer._id);
 
   const stamp = Date.now();
 

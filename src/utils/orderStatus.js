@@ -117,4 +117,12 @@ function isActive(status) {
   return !TERMINAL.has(status);
 }
 
-module.exports = { OrderStatus, ALLOWED_TRANSITIONS, canTransition, assertTransition, isActive };
+/**
+ * Səfər HƏQİQƏTƏN davam edir? isActive() bitmiş, amma qiymətləndirilməmiş (RATING_PENDING) səfəri də "aktiv" sayır:
+ * buna görə son səfərini qiymətləndirməyən müştəri hesabını heç vaxt silə bilmirdi (ACTIVE_ORDER).
+ */
+function isOngoing(status) {
+  return isActive(status) && status !== OrderStatus.TRIP_COMPLETED && status !== OrderStatus.RATING_PENDING;
+}
+
+module.exports = { OrderStatus, ALLOWED_TRANSITIONS, canTransition, assertTransition, isActive, isOngoing };

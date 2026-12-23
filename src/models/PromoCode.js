@@ -5,9 +5,9 @@ module.exports = mongoose.model(
   new mongoose.Schema({
     code: { type: String, required: true, unique: true, uppercase: true },
     discountType: { type: String, enum: ['FIXED', 'PERCENTAGE', 'FREE_TRIP'], required: true },
-    discountValue: { type: Number, default: 0 },
+    discountValue: { type: Number, default: 0, min: 0 },
     minimumOrderAmount: { type: Number, default: 0 },
-    maximumDiscount: { type: Number, default: null },
+    maximumDiscount: { type: Number, default: null, min: 0 },
     freeTrip: { type: Boolean, default: false },
     freeTripMinimumAmount: { type: Number, default: 0 },
     usageLimit: { type: Number, default: null },

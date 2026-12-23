@@ -23,6 +23,10 @@ async function softDeleteDriver(driverId, adminUser) {
     }
   }
 
+  // eslint-disable-next-line global-require
+  const intercity = require('./intercity/intercity.service');
+  await intercity.assertNoStartedTrip(driver._id);
+
   const stamp = Date.now();
   Object.assign(driver, presence.offlineSet(presence.REASON.ADMIN));
   driver.isActive = false;
@@ -30,6 +34,9 @@ async function softDeleteDriver(driverId, adminUser) {
   driver.deletedBy = adminUser ? adminUser._id : null;
   driver.fcmToken = null;
   await driver.save();
+
+  // Şəhərlərarası elanları açıq qalmasın: sərnişinlər olmayan sürücünü gözləyərdi
+  await intercity.cancelOpenTripsOfDriver(driver._id, 'Sürücü hesabı bağlandı');
 
   const user = await User.findById(driver.userId);
   if (user) {

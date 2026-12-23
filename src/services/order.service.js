@@ -913,6 +913,12 @@ async function stopTrip({ orderId, driver, user, reason, latitude, longitude, do
           vehicleType: order.vehicleType || 'basic',
           paymentMethod: 'CASH',
           passenger: order.passenger && order.passenger.forOther ? order.passenger : undefined,
+          // Təhlükəsizlik: davam sifarişi uşaq rejimini / PIN-i / qeydi itirməsin (əvvəl itirdi: ikinci sürücü uşağı
+          // PIN-siz götürə bilirdi və valideynə bildiriş getmirdi)
+          childMode: Boolean(order.childMode),
+          requirePin: Boolean(order.requirePin),
+          note: order.note || undefined,
+          options: order.options || undefined,
           idempotencyKey: `continue:${order._id}`,
           excludeDriverIds: [driver._id],
           continuedFromOrderId: order._id,
@@ -1112,6 +1118,9 @@ async function cancelOrder({ order, user, role, reason }) {
       orderId: order._id, status: to, reason, cancellationFeeMinor: fee.amountMinor || 0,
     });
     if (order.driverId) leaveOrderRoom(order.driverId, order._id);
+    // Səfər baş tutmadı: sərnişinin (çox vaxt birdəfəlik) promo kodu yanmamalıdır. Əvvəl yalnız sürücü tapılmadan
+    // ləğv olunanda qaytarılırdı; sürücü və ya admin ləğv edəndə də müştəri kodunu itirirdi.
+    await promoService.releasePromoForOrder(order._id).catch((e) => console.error('release promo failed', e));
     return order;
   } catch (e) {
     try { await session.abortTransaction(); } catch (_) { /* artıq dayandırılıb */ }

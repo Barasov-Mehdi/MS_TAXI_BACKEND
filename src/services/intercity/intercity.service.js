@@ -693,6 +693,56 @@ async function cancelTripCore(trip, by, reason) {
   return saved;
 }
 
+/** Sürücü hesabı silinir: yola düşmüş səfəri varsa silmək olmaz (yoxlama silmədən ƏVVƏL çağırılır). */
+async function assertNoStartedTrip(driverId) {
+  if (await IntercityTrip.exists({ driverId, status: 'STARTED' })) {
+    throw new AppError('DRIVER_BUSY', 'Sürücünün davam edən şəhərlərarası səfəri var. Səfər bitəndən sonra silin', 409);
+  }
+}
+
+/** Silinmiş sürücünün açıq elanları ləğv olunur və yer tutmuş sərnişinlərə bildiriş gedir. */
+async function cancelOpenTripsOfDriver(driverId, reason) {
+  const trips = await IntercityTrip.find({ driverId, status: { $in: OPEN_TRIP } }).lean();
+  let n = 0;
+  for (const t of trips) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      await cancelTripCore(t, 'ADMIN', reason);
+      n += 1;
+    } catch (e) {
+      console.error('[intercity] sürücü silinməsi: elan ləğv olunmadı', String(t._id), e && e.message);
+    }
+  }
+  return n;
+}
+
+/** Müştəri hesabını silir: yola düşmüş səfərdə yeri varsa silmək olmaz. */
+async function assertNoStartedBooking(customerId) {
+  const live = await IntercityBooking.find({ customerId, status: { $in: LIVE_BOOKING } }).select('tripId').lean();
+  if (live.length && await IntercityTrip.exists({ _id: { $in: live.map((b) => b.tripId) }, status: 'STARTED' })) {
+    throw new AppError('ACTIVE_ORDER', 'Davam edən şəhərlərarası səfəriniz var. Səfər bitəndən sonra hesabı silin', 409);
+  }
+}
+
+/** Hesabını silən müştərinin tutduğu yerlər boşaldılır, sürücüyə bildiriş gedir, sərnişin adları silinir. */
+async function releaseCustomerBookings(customerId) {
+  const live = await IntercityBooking.find({ customerId, status: { $in: LIVE_BOOKING } }).lean();
+  for (const b of live) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const { trip } = await releaseBooking(b, 'CUSTOMER', 'Müştəri hesabını sildi');
+      if (b.status === 'CONFIRMED' && trip) {
+        notifyDriver(trip, 'Rezervasiya ləğv edildi', `${routeText(trip)} · ${whenText(trip)}: müştəri ${b.seatCount} yeri ləğv etdi. Boş yer: ${S.freeSeatsCount(trip, new Date())}`, 'booking_cancelled');
+        notifyAdmins(trip);
+      }
+    } catch (e) {
+      console.error('[intercity] hesab silinməsi: yer boşaldılmadı', String(b._id), e && e.message);
+    }
+  }
+  await IntercityBooking.updateMany({ customerId }, { $set: { 'passengers.$[].name': '' } }).catch(() => {});
+  return live.length;
+}
+
 async function cancelTripByDriver(driver, tripId, reason) {
   const trip = await loadOwnTrip(driver, tripId);
   const saved = await cancelTripCore(trip, 'DRIVER', reason);
@@ -1535,6 +1585,10 @@ module.exports = {
   activateTrip,
   deactivateTrip,
   cancelTripByDriver,
+  assertNoStartedTrip,
+  cancelOpenTripsOfDriver,
+  assertNoStartedBooking,
+  releaseCustomerBookings,
   startTrip,
   completeTrip,
   // customer

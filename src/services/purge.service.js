@@ -30,7 +30,7 @@ const {
   CustomerSupportMessage, SavedPlace, ScheduledRide,
 } = require('../models');
 const { AppError } = require('../utils/errors');
-const { isActive } = require('../utils/orderStatus');
+const { isOngoing } = require('../utils/orderStatus');
 const realtime = require('../websocket/emitter');
 const avatarService = require('./avatar.service');
 
@@ -70,7 +70,7 @@ async function deleteOrdersDeep(orderIds) {
 
 async function assertNoActiveOrder(filter, code, text) {
   const rows = await Order.find(filter).sort({ createdAt: -1 }).limit(50).select('status').lean();
-  if (rows.some((o) => isActive(o.status))) throw new AppError(code, text, 409);
+  if (rows.some((o) => isOngoing(o.status))) throw new AppError(code, text, 409);
 }
 
 async function writeAudit(admin, entityType, entityId, summary, reason, ip) {

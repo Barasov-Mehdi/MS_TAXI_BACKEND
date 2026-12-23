@@ -37,6 +37,10 @@ jest.mock('../src/middleware/auth', () => ({
   requireRoles: () => (req, res, next) => next(),
 }));
 
+jest.mock('../src/services/intercity/intercity.service', () => ({
+  assertNoStartedBooking: jest.fn(async () => {}),
+  releaseCustomerBookings: jest.fn(async () => 0),
+}));
 jest.mock('../src/models', () => {
   const track = (name) => jest.fn(async (...args) => {
     mockCalls[name] = (mockCalls[name] || 0) + 1;
