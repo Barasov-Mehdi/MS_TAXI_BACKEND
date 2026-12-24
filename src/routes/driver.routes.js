@@ -1031,6 +1031,13 @@ router.get('/traffic-lights', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Sponsorlu məkanların lövhələri (sürücü xəritəsi): müştərilərlə eyni keşlənmiş siyahı, ETag / 304. Göstərilmə sayılmır.
+router.get('/sponsored-places', async (req, res, next) => {
+  try {
+    await require('../services/sponsoredPlace.service').sendPayload(req, res);
+  } catch (e) { next(e); }
+});
+
 router.get('/hotspot', async (req, res, next) => {
   try {
     const lat = Number(req.query.lat);

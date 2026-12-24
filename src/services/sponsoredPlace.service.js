@@ -241,13 +241,16 @@ function invalidate() {
 }
 
 let broadcastTimer = null;
-/** Açıq müştəri tətbiqlərinə xəbər (ardıcıl redaktələr bir hadisəyə yığılır). */
+/** Açıq müştəri və sürücü tətbiqlərinə xəbər (ardıcıl redaktələr bir hadisəyə yığılır). */
 function scheduleBroadcast() {
   if (broadcastTimer) return;
   broadcastTimer = setTimeout(() => {
     broadcastTimer = null;
     try {
-      require('../websocket/emitter').toCustomers('sponsored_places_changed', { at: new Date().toISOString() });
+      const emitter = require('../websocket/emitter');
+      const at = new Date().toISOString();
+      emitter.toCustomers('sponsored_places_changed', { at });
+      emitter.toDrivers(null, 'sponsored_places_changed', { at });
     } catch (_) {
       /* soket yoxdursa tətbiq növbəti yoxlamada yeniləyəcək */
     }
