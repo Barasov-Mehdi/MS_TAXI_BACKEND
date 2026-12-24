@@ -48,6 +48,7 @@ const sponsoredPlaceSchema = new mongoose.Schema(
     wallArt: { type: String, default: '', maxlength: 9000 },
     wallText: { type: Boolean, default: true }, // yalnız admin formu üçün: adı da yazılsın
     wallPlate: { type: String, enum: ['white', 'brand', 'none'], default: 'white' },
+    wallSides: { type: Number, enum: [1, 2, 4], default: 1 }, // neçə divarda (1 — girişdəki)
     wallWidthM: { type: Number, default: 0, min: 0, max: 40 }, // 0 — avtomatik
     wallBottomM: { type: Number, default: 0, min: 0, max: 100 }, // lövhənin aşağı kənarı; 0 — avtomatik (damın altında)
     address: { type: String, default: '', maxlength: 160 },

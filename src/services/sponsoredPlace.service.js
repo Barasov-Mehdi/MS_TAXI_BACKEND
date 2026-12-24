@@ -132,6 +132,10 @@ function clean(body, { partial = false } = {}) {
     out.wallPlate = b.wallPlate === undefined ? 'white' : String(b.wallPlate);
     if (!['white', 'brand', 'none'].includes(out.wallPlate)) throw new Invalid('wallPlate', 'Lövhənin fonu: white, brand və ya none');
   }
+  if (has('wallSides')) {
+    out.wallSides = b.wallSides === undefined ? 1 : Number(b.wallSides);
+    if (![1, 2, 4].includes(out.wallSides)) throw new Invalid('wallSides', 'Lövhə 1, 2 və ya 4 divarda ola bilər');
+  }
   if (has('wallWidthM')) out.wallWidthM = num(b.wallWidthM, 'wallWidthM', 0, 40, 0);
   if (has('wallBottomM')) out.wallBottomM = num(b.wallBottomM, 'wallBottomM', 0, 100, 0);
   if (out.wallSign && !partial && !out.wallArt) throw new Invalid('wallArt', 'Divar lövhəsi üçün loqo və ya ad lazımdır');
@@ -183,7 +187,7 @@ function toApp(d) {
       pin: d.showPin !== false,
     },
     // Yalnız seçiləndə göndərilir (siyahı yığcam qalsın)
-    ...(d.wallSign && d.wallArt ? { wall: { art: d.wallArt, plate: d.wallPlate || 'white', w: d.wallWidthM || 0, z: d.wallBottomM || 0 } } : {}),
+    ...(d.wallSign && d.wallArt ? { wall: { art: d.wallArt, plate: d.wallPlate || 'white', w: d.wallWidthM || 0, z: d.wallBottomM || 0, sides: d.wallSides || 1 } } : {}),
     addr: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',
@@ -389,6 +393,7 @@ function adminView(d, stat) {
     wallArt: d.wallArt || '',
     wallText: d.wallText !== false,
     wallPlate: d.wallPlate || 'white',
+    wallSides: d.wallSides || 1,
     wallWidthM: d.wallWidthM || 0,
     wallBottomM: d.wallBottomM || 0,
     address: d.address || '',
