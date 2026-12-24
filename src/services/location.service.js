@@ -9,7 +9,7 @@ const live = require('./liveLocation.service');
 const hotCache = require('./hotCache.service');
 const presence = require('./driverPresence.service');
 
-const { AppError } = require('../utils/errors');
+const { AppError, isWritesBlocked } = require('../utils/errors');
 
 /** Koordinatları yoxlayır: NaN/aralıqdan kənar dəyər 2dsphere indeksini korlayır və sorğunu çökdürür. */
 function parseCoordinates(payload) {
@@ -48,7 +48,8 @@ let skippedWrites = 0;
 let busySkips = 0;
 let lastSkipLogAt = 0;
 function isWriteTimeout(e) {
-  return !!e && (e.code === 50 || e.codeName === 'MaxTimeMSExpired' || e.code === 112 || e.codeName === 'WriteConflict');
+  // 371: baza yazmağı müvəqqəti bağlayıb — canlı konum Redis-dədir, ehtiyat nüsxə növbəti dəfə yazılar
+  return !!e && (isWritesBlocked(e) || e.code === 50 || e.codeName === 'MaxTimeMSExpired' || e.code === 112 || e.codeName === 'WriteConflict');
 }
 /** Yazı vaxtında bitmədisə atılır (false qaytarır), digər xətalar ötürülür. */
 async function boundedWrite(query, { essential = false } = {}) {

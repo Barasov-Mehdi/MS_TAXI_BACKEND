@@ -33,8 +33,14 @@ const DB_UNAVAILABLE_NAMES = new Set([
   'MongoNetworkError', 'MongoNetworkTimeoutError', 'MongoServerSelectionError', 'MongoNotConnectedError',
   'MongoTopologyClosedError', 'MongoPoolClearedError', 'MongoWaitQueueTimeoutError', 'PoolClearedOnNetworkError',
 ]);
+/**
+ * 371 UserWritesBlocked: baza yazmağı müvəqqəti bağlayıb (Atlas: disk dolmağa yaxın, miqyas dəyişir, köçürmə).
+ * 2 saatlıq yük testi (24.12.2026): sifariş / qəbul / bitir 500 INTERNAL_ERROR alırdı və tətbiq təkrar etmirdi.
+ */
+const isWritesBlocked = (err) => !!err && (err.code === 371 || err.codeName === 'UserWritesBlocked');
 function isDbUnavailable(err) {
   if (!err) return false;
+  if (isWritesBlocked(err)) return true;
   if (DB_UNAVAILABLE_NAMES.has(err.name)) return true;
   if (typeof err.hasErrorLabel === 'function' && (err.hasErrorLabel('RetryableWriteError') || err.hasErrorLabel('ResetPool'))) return true;
   // mongoose: bağlantı yoxdur, əmr buferdə vaxtı keçdi
@@ -79,4 +85,4 @@ function ok(res, data, meta = {}, status = 200) {
   return res.status(status).json({ success: true, data, error: null, meta });
 }
 
-module.exports = { AppError, errorHandler, notFoundHandler, ok, isDbUnavailable, isJwtError };
+module.exports = { AppError, errorHandler, notFoundHandler, ok, isDbUnavailable, isWritesBlocked, isJwtError };
