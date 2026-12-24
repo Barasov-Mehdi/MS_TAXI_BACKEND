@@ -72,6 +72,9 @@ function polygon(v) {
   return { type: 'Polygon', coordinates: [pts] };
 }
 
+/** Divar lövhəsinin şəkli: "en.hündürlük.rəng-rəng….düzbucaqlılar" (hər biri 9 simvol, 36-lıq: x2 y2 w2 h2 rəng1). */
+const WALL_ART_RE = /^\d{1,3}\.\d{1,2}\.[0-9a-f]{6}(?:-[0-9a-f]{6}){0,7}\.(?:[0-9a-z]{9}){1,900}$/;
+
 /** Admin formundan gələn sahələr → sənəd sahələri. partial: yalnız göndərilənlər yoxlanır (PATCH). */
 function clean(body, { partial = false } = {}) {
   const b = body || {};
@@ -119,6 +122,19 @@ function clean(body, { partial = false } = {}) {
   for (const [k, def] of [['showRoof', true], ['roofName', false], ['showSign', true], ['signName', true], ['showPin', true]]) {
     if (has(k)) out[k] = b[k] === undefined ? def : !!b[k];
   }
+  if (has('wallSign')) out.wallSign = b.wallSign === true;
+  if (has('wallText')) out.wallText = b.wallText === undefined ? true : !!b.wallText;
+  if (has('wallArt')) {
+    out.wallArt = str(b.wallArt, 9001);
+    if (out.wallArt && !WALL_ART_RE.test(out.wallArt)) throw new Invalid('wallArt', 'Divar lövhəsinin şəkli səhvdir — loqonu yenidən yükləyin');
+  }
+  if (has('wallPlate')) {
+    out.wallPlate = b.wallPlate === undefined ? 'white' : String(b.wallPlate);
+    if (!['white', 'brand', 'none'].includes(out.wallPlate)) throw new Invalid('wallPlate', 'Lövhənin fonu: white, brand və ya none');
+  }
+  if (has('wallWidthM')) out.wallWidthM = num(b.wallWidthM, 'wallWidthM', 0, 40, 0);
+  if (has('wallBottomM')) out.wallBottomM = num(b.wallBottomM, 'wallBottomM', 0, 100, 0);
+  if (out.wallSign && !partial && !out.wallArt) throw new Invalid('wallArt', 'Divar lövhəsi üçün loqo və ya ad lazımdır');
   if (has('address')) out.address = str(b.address, 160);
   if (has('hours')) out.hours = str(b.hours, 200);
   if (has('phone')) out.phone = str(b.phone, 30);
@@ -166,6 +182,8 @@ function toApp(d) {
       signName: d.signName !== false,
       pin: d.showPin !== false,
     },
+    // Yalnız seçiləndə göndərilir (siyahı yığcam qalsın)
+    ...(d.wallSign && d.wallArt ? { wall: { art: d.wallArt, plate: d.wallPlate || 'white', w: d.wallWidthM || 0, z: d.wallBottomM || 0 } } : {}),
     addr: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',
@@ -367,6 +385,12 @@ function adminView(d, stat) {
     showSign: d.showSign !== false,
     signName: d.signName !== false,
     showPin: d.showPin !== false,
+    wallSign: d.wallSign === true,
+    wallArt: d.wallArt || '',
+    wallText: d.wallText !== false,
+    wallPlate: d.wallPlate || 'white',
+    wallWidthM: d.wallWidthM || 0,
+    wallBottomM: d.wallBottomM || 0,
     address: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',

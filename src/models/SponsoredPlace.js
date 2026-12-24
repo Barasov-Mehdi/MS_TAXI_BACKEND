@@ -42,6 +42,14 @@ const sponsoredPlaceSchema = new mongoose.Schema(
     showSign: { type: Boolean, default: true },
     signName: { type: Boolean, default: true },
     showPin: { type: Boolean, default: true },
+    // 3D divar lövhəsi (real mağaza lövhəsi kimi): girişə ən yaxın divarda. wallArt — admin paneldə loqodan / addan
+    // hazırlanmış sadə şəkil (düzbucaqlılar, bax: services/sponsoredPlace.service.js WALL_ART_RE)
+    wallSign: { type: Boolean, default: false },
+    wallArt: { type: String, default: '', maxlength: 9000 },
+    wallText: { type: Boolean, default: true }, // yalnız admin formu üçün: adı da yazılsın
+    wallPlate: { type: String, enum: ['white', 'brand', 'none'], default: 'white' },
+    wallWidthM: { type: Number, default: 0, min: 0, max: 40 }, // 0 — avtomatik
+    wallBottomM: { type: Number, default: 0, min: 0, max: 100 }, // lövhənin aşağı kənarı; 0 — avtomatik (damın altında)
     address: { type: String, default: '', maxlength: 160 },
     hours: { type: String, default: '', maxlength: 200 },
     phone: { type: String, default: '', maxlength: 30 },

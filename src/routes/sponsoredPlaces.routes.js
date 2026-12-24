@@ -75,7 +75,8 @@ adminRouter.patch('/:id', async (req, res, next) => {
     checkId(req.params.id);
     const r = await svc.update(req.params.id, req.body || {});
     if (r.error) throw new AppError('NOT_FOUND', 'Məkan tapılmadı', 404);
-    audit(req, 'SPONSORED_PLACE_EDIT', req.params.id, req.body || {});
+    const { wallArt, ...changes } = req.body || {}; // lövhənin şəkli uzun texniki sətirdir — jurnala yazılmır
+    audit(req, 'SPONSORED_PLACE_EDIT', req.params.id, changes);
     ok(res, r);
   } catch (e) { next(wrapInvalid(e)); }
 });

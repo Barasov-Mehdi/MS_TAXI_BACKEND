@@ -179,6 +179,27 @@ test('səhv məlumat → 400 VALIDATION_ERROR (sahə adı ilə)', async () => {
   expect(r.body.error.code).toBe('VALIDATION_ERROR');
 });
 
+test('divar lövhəsi: şəkil yoxlanır, yalnız seçiləndə müştəriyə gedir, köhnə qeydlər dəyişmir', async () => {
+  const art = '20.8.e6194b-ffffff.000005081000500080';
+  const good = '20.8.e6194b-ffffff.000005080' + '050005081';
+  expect(() => svc.clean({ ...base(), wallSign: true })).toThrow(/Divar/);
+  expect(() => svc.clean({ ...base(), wallSign: true, wallArt: `${art}x` })).toThrow(svc.Invalid);
+  expect(() => svc.clean({ ...base(), wallArt: '20.8.e6194b.' + '000005080'.repeat(901) })).toThrow(svc.Invalid);
+  expect(() => svc.clean({ ...base(), wallPlate: 'qara' })).toThrow(/fonu/);
+  expect(() => svc.clean({ ...base(), wallWidthM: 41 })).toThrow(/wallWidthM/);
+  expect(svc.clean({ name: 'X' }, { partial: true })).toEqual({ name: 'X' });
+
+  const id = (await request(app).post('/admin/sponsored-places').send(base())).body.data.item._id;
+  const list = async () => { mockRole = 'CUSTOMER'; const r = await request(app).get('/customers/sponsored-places'); mockRole = 'ADMIN'; return r.body.data.items[0]; };
+  expect(await list()).not.toHaveProperty('wall');
+  const p = await request(app).patch(`/admin/sponsored-places/${id}`).send({ wallSign: true, wallArt: good, wallPlate: 'brand', wallWidthM: 12, wallBottomM: 3.5 });
+  expect(p.status).toBe(200);
+  expect(p.body.data.item).toMatchObject({ wallSign: true, wallArt: good, wallText: true });
+  expect((await list()).wall).toEqual({ art: good, plate: 'brand', w: 12, z: 3.5 });
+  await request(app).patch(`/admin/sponsored-places/${id}`).send({ wallSign: false });
+  expect(await list()).not.toHaveProperty('wall');
+});
+
 test('Bakı günü: UTC 21:00 → növbəti gün', () => {
   expect(svc.dayOf(Date.UTC(2026, 11, 21, 21, 0))).toBe('2026-12-22');
   expect(svc.dayOf(Date.UTC(2026, 11, 21, 19, 59))).toBe('2026-12-21');
