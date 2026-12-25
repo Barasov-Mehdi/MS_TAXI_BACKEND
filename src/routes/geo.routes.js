@@ -59,7 +59,7 @@ router.get('/house-numbers/:z/:x/:y', async (req, res, next) => {
 });
 
 /**
- * POST /geo/route  { points: [{lat,lng}, ...] (2–25), steps?: bool, heading?: dərəcə, curb?: bool }
+ * POST /geo/route  { points: [{lat,lng}, ...] (2–25), steps?: bool, heading?: dərəcə, curb?: bool (standart: yox) }
  *   → { code:'Ok', routes:[...Mapbox Directions formatı], source:'osrm'|'mapbox' }
  * Tətbiqlər Mapbox Directions-a birbaşa getmək əvəzinə buranı çağırır: marşrut öz OSRM serverimizdən gəlir
  * (pulsuz). OSRM cavab verməsə server Mapbox-a gündəlik limitlə müraciət edir; o da alınmasa 503 —
@@ -72,7 +72,7 @@ router.post('/route', async (req, res, next) => {
     const points = raw.map((p) => knownPlaces.validPoint(p && p.lat, p && p.lng));
     if (points.some((p) => !p)) throw new AppError('INVALID_LOCATION', 'Yanlış koordinat', 400);
     const heading = req.body.heading == null ? null : Number(req.body.heading);
-    const result = await routeService.directions(points, { steps: req.body.steps === true, heading, curb: req.body.curb !== false });
+    const result = await routeService.directions(points, { steps: req.body.steps === true, heading, curb: req.body.curb === true });
     if (!result) throw new AppError('ROUTE_UNAVAILABLE', 'Marşrut hazırda hesablana bilmir', 503);
     ok(res, result);
   } catch (e) {

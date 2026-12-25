@@ -14,6 +14,7 @@
  *
  * SERVER_ROUTING=false → server marşrutu tamamilə söndürülür.
  */
+const { haversineMeters } = require('../utils/geo');
 const MAPBOX_URL = 'https://api.mapbox.com/directions/v5/mapbox';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX = 2000;
@@ -227,6 +228,9 @@ async function roadDistances(origin, points) {
  *
  * @param {Array<{lat:number,lng:number}>} points 2–25 nöqtə
  * @param {{steps?:boolean, heading?:number|null, curb?:boolean}} opts
+ *   curb: ünvan mütləq yolun SAĞINDA qalsın (approaches=curb). Yalnız açıq istənəndə (true). Əvvəl həmişə işləyirdi:
+ *   ünvan solda olanda sürücünü yan küçələrlə dolandırırdı (Zaqatala, Yuxarı Tala: ünvana 100 m qalmış 700 evin
+ *   30 %-də 150 m-dən çox, ən pisi 1 km artıq yol). Ayrıcı zolaqlı yolda OSRM onsuz da yaxın zolağı seçir.
  * @returns {Promise<{code:'Ok', routes:Array, source:'osrm'|'mapbox', cached?:boolean}|null>}
  */
 /**
@@ -241,7 +245,7 @@ async function directions(points, opts = {}) {
     || Math.abs(p.lat) > 90 || Math.abs(p.lng) > 180)) return null;
   const steps = !!opts.steps;
   const heading = Number.isFinite(opts.heading) && opts.heading >= 0 ? Math.round(opts.heading) % 360 : null;
-  const curb = opts.curb !== false;
+  const curb = opts.curb === true;
   // Keş açarı ~11 m dəqiqliklə: eyni nöqtədən təkrar sorğular (ekran yenilənməsi, iki tətbiq) bir dəfə hesablanır
   const k4 = points.map((p) => `${Math.round(p.lat * 1e4)},${Math.round(p.lng * 1e4)}`).join('|');
   const key = `${steps ? 's' : 'n'}:${heading == null ? '-' : Math.round(heading / 30)}:${curb ? 'c' : 'u'}:${k4}`;
@@ -259,6 +263,16 @@ async function directions(points, opts = {}) {
   const p = computeDirections(points, { steps, heading, curb, key }).finally(() => inflight.delete(key));
   inflight.set(key, p);
   return p;
+}
+
+const DETOUR_NEAR_M = 300;
+const DETOUR_MIN_SAVE_M = 100;
+/** Cari hədəfə qədər (birinci ayaq) yol məsafəsi, m. */
+const legDistance = (r) => Number(r && r.legs && r.legs[0] ? r.legs[0].distance : r && r.distance) || 0;
+/** Cari hədəf çox yaxındır, yol isə ondan ən azı iki dəfə uzundur. */
+function isShortDetour(points, route) {
+  const air = haversineMeters(Number(points[0].lat), Number(points[0].lng), Number(points[1].lat), Number(points[1].lng));
+  return air <= DETOUR_NEAR_M && legDistance(route) > air * 2 + DETOUR_MIN_SAVE_M;
 }
 
 async function computeDirections(points, { steps, heading, curb, key }) {
@@ -281,7 +295,12 @@ async function computeDirections(points, { steps, heading, curb, key }) {
 
   let value = null;
   if (osrmUrl() && osrmAvailable()) {
-    const json = await tryProvider(`${osrmUrl()}/route/v1/driving`, '', true);
+    let json = await tryProvider(`${osrmUrl()}/route/v1/driving`, '', true);
+    // Ünvanın yanından bir az keçib: istiqamət şərti geri dönmək əvəzinə məhəlləni dolandırır → istiqamətsiz yoxla
+    if (json && bearings && isShortDetour(points, json.routes[0])) {
+      const direct = await tryProvider(`${osrmUrl()}/route/v1/driving`, '', false);
+      if (direct && legDistance(direct.routes[0]) + DETOUR_MIN_SAVE_M < legDistance(json.routes[0])) json = direct;
+    }
     if (json) {
       applyFactor(json.routes[0], durationFactor());
       value = { code: 'Ok', routes: [json.routes[0]], source: 'osrm' };
