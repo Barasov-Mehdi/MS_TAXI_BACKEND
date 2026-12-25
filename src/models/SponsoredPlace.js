@@ -33,6 +33,7 @@ const sponsoredPlaceSchema = new mongoose.Schema(
     heightBoost: { type: Number, default: 3, min: 0, max: 30 },
     logoSizeM: { type: Number, default: 0, min: 0, max: 60 }, // 0 — avtomatik (binanın ölçüsünə görə)
     logoAspect: { type: Number, default: 1, min: 0.1, max: 10 }, // loqonun eni / hündürlüyü (avtomatik ölçü üçün)
+    logoLight: { type: Boolean, default: null }, // ağ / açıq loqo: kartda tünd fonda göstərilir (null — bilinmir)
     tint: { type: String, enum: ['brand', 'none'], default: 'brand' }, // bina markanın rəngində və ya xəritədəki kimi
     // Nə göstərilsin (hər məkan üçün ayrıca, heç biri məcburi deyil):
     //   dam: loqo (showRoof) və / və ya ad (roofName); giriş: loqo (showSign) və / və ya ad (signName); uzaqdan nişan

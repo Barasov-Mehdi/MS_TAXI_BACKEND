@@ -113,6 +113,8 @@ async function start() {
     autoIndex: process.env.MONGO_AUTO_INDEX !== 'false',
   });
   await seedDefaults();
+  // Sessiya 180 gün: köhnə 32 günlük silinmə indeksi uzadılır (xəta serverin qalxmasına mane olmasın)
+  require('./models').RefreshToken.retuneTtl().catch((e) => console.error('[auth] sessiya indeksi yenilənmədi', e && e.message));
   await require('./services/city.service').seedCities().catch((e) => console.error('[city] seed failed', e));
   await require('./services/pricing.service').migrateLegacyVehicleTypes().catch((e) => console.error('[pricing] migrate failed', e));
   // Təhlükəli tarif / pulsuz promo xəbərdarlığı (yalnız log, heç nə dəyişmir)

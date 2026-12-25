@@ -115,6 +115,7 @@ function clean(body, { partial = false } = {}) {
     if (out.logoSizeM > 0 && out.logoSizeM < 4) throw new Invalid('logoSizeM', 'Loqo ölçüsü 0 (avtomatik) və ya 4–60 m');
   }
   if (has('logoAspect')) out.logoAspect = num(b.logoAspect, 'logoAspect', 0.1, 10, 1);
+  if (b.logoLight !== undefined) out.logoLight = b.logoLight === null ? null : b.logoLight === true;
   if (has('tint')) {
     out.tint = b.tint === undefined ? 'brand' : String(b.tint);
     if (!['brand', 'none'].includes(out.tint)) throw new Invalid('tint', 'Bina rəngi: brand və ya none');
@@ -188,6 +189,7 @@ function toApp(d) {
     },
     // Yalnız seçiləndə göndərilir (siyahı yığcam qalsın)
     ...(d.wallSign && d.wallArt ? { wall: { art: d.wallArt, plate: d.wallPlate || 'white', w: d.wallWidthM || 0, z: d.wallBottomM || 0, sides: d.wallSides || 1 } } : {}),
+    ...(typeof d.logoLight === 'boolean' ? { light: d.logoLight } : {}),
     addr: d.address || '',
     hours: d.hours || '',
     phone: d.phone || '',
@@ -386,6 +388,7 @@ function adminView(d, stat) {
     heightBoost: d.heightBoost == null ? 3 : d.heightBoost,
     logoSizeM: d.logoSizeM || 0,
     logoAspect: d.logoAspect || 1,
+    logoLight: typeof d.logoLight === 'boolean' ? d.logoLight : null,
     tint: d.tint === 'none' ? 'none' : 'brand',
     showRoof: d.showRoof !== false,
     roofName: d.roofName === true,

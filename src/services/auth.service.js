@@ -44,14 +44,20 @@ async function issueRefresh(user) {
   return (await issueRefreshRow(user)).raw;
 }
 
+/**
+ * Sessiya nə qədər yaşayır (hər yenilənmədə təzələnir). Sərnişin taksini ayda bir dəfədən az çağıra bilər: əvvəl 30 gün
+ * tətbiqi açmayan istifadəçi hesabdan çıxırdı və yenidən SMS kod istəməli olurdu. Admin: 30 gün.
+ */
+const DAY_MS = 24 * 3600 * 1000;
+const refreshTtlMs = (user) => (user.role === 'CUSTOMER' || user.role === 'DRIVER' ? 180 : 30) * DAY_MS;
+
 /** Yeni refresh token yaradır; həm xam dəyəri, həm də hash-i qaytarır (rotasiya zənciri üçün). */
 async function issueRefreshRow(user) {
   const raw = crypto.randomBytes(48).toString('hex');
-  const ttlMs = 30 * 24 * 3600 * 1000;
   await RefreshToken.create({
     userId: user._id,
     tokenHash: hashToken(raw),
-    expiresAt: new Date(Date.now() + ttlMs),
+    expiresAt: new Date(Date.now() + refreshTtlMs(user)),
     sessionId: singleSessionFor(user) ? user.activeSessionId || null : null,
   });
   return { raw, hash: hashToken(raw) };

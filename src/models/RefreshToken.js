@@ -15,10 +15,25 @@ const schema = new mongoose.Schema({
     replacedBy: { type: String, default: null },
   }, { timestamps: true });
 
-// Köhnə tokenlər avtomatik silinir. Əvvəl HEÇ silinmirdi: hər 15 dəq token yenilənəndə yeni sətir yaranır və
-// kolleksiya milyonlarla sətirə qədər böyüyürdü (yavaş giriş / yeniləmə, Atlas yaddaşı). Token 30 gün etibarlıdır
-// (auth.service → issueRefreshRow), ona görə 32 gün sonra silmək heç bir aktiv sessiyaya toxunmur.
-// Ayrıca "createdAt" sahəsində qurulur: mövcud expiresAt_1 indeksi ilə ziddiyyət yaranmasın.
-schema.index({ createdAt: 1 }, { expireAfterSeconds: 32 * 24 * 3600, name: 'refresh_ttl_createdAt' });
+// Köhnə tokenlər avtomatik silinir (əks halda hər 15 dəq yeni sətir yaranır və kolleksiya milyonlarla sətirə böyüyür):
+//  - rotasiya olunmuş (artıq əvəz edilmiş) token — 32 gün sonra;
+//  - istifadədə olan token ən çox 180 gün etibarlıdır (auth.service → refreshTtlMs) — 182 gün sonra.
+const LIVE_TTL_SEC = 182 * 24 * 3600;
+schema.index({ createdAt: 1 }, { expireAfterSeconds: LIVE_TTL_SEC, name: 'refresh_ttl_createdAt' });
+schema.index({ rotatedAt: 1 }, { expireAfterSeconds: 32 * 24 * 3600, name: 'refresh_ttl_rotatedAt' });
+
+/**
+ * Mövcud bazada createdAt indeksi 32 günlükdür və yenidən yaradılanda dəyişmir → collMod. Rotasiya indeksi hazır olmadan
+ * uzadılmır (köhnə sətirlər yığılmasın). Server qalxanda çağırılır; təkrar çağırış zərərsizdir.
+ */
+schema.statics.retuneTtl = async function retuneTtl() {
+  const c = this.collection;
+  const list = await c.indexes().catch(() => []);
+  const cur = list.find((x) => x.name === 'refresh_ttl_createdAt');
+  if (!cur || cur.expireAfterSeconds === LIVE_TTL_SEC) return false;
+  await c.createIndex({ rotatedAt: 1 }, { expireAfterSeconds: 32 * 24 * 3600, name: 'refresh_ttl_rotatedAt' });
+  await this.db.db.command({ collMod: c.collectionName, index: { name: 'refresh_ttl_createdAt', expireAfterSeconds: LIVE_TTL_SEC } });
+  return true;
+};
 
 module.exports = mongoose.model('RefreshToken', schema);
