@@ -12,7 +12,7 @@ const presence = require('../services/driverPresence.service');
 const aynaPermits = require('../services/ayna/permits');
 const {
   Order, Vehicle, WalletTransaction, OrderIssue, Customer, User, Driver, TripEarning,
-  Rating, OrderStatusHistory, DriverDeleteRequest, DriverPermit,
+  Rating, OrderStatusHistory, DriverDeleteRequest,
 } = require('../models');
 const { OrderStatus } = require('../utils/orderStatus');
 const { publicUser } = require('../services/auth.service');
@@ -682,7 +682,7 @@ function pct(part, whole) {
 /** İcazə sənədlərinin məlumatı (AYNA): sürücü özü doldurur, admin / AYNA yoxlayır. FİN geri qaytarılmır. */
 router.get('/permit', async (req, res, next) => {
   try {
-    ok(res, { permit: aynaPermits.view(await DriverPermit.findOne({ driverId: req.driver._id }).lean()) });
+    ok(res, { permit: await aynaPermits.forDriver(req.driver._id) });
   } catch (e) { next(e); }
 });
 router.put('/permit', async (req, res, next) => {

@@ -1,7 +1,7 @@
 /**
  * Admin paneli — AYNA və vergi (yalnız baş admin).
  *  GET  /admin/ayna/status
- *  PUT  /admin/ayna/settings            { requirePermit?, regions?: { mode: ALL|LIST, cityIds }, operator?: { name, address, voen, fin, permitNo } }
+ *  PUT  /admin/ayna/settings            { requirePermit?, regions?: { mode: ALL|LIST, cityIds, basis? }, operator?: { name, address, voen, fin, permitNo } }
  *  GET  /admin/ayna/permits?filter=missing|expiring|ok&q=&page=
  *  GET / PUT /admin/ayna/permits/:driverId      (cavabda fin yalnız "doldurulub" kimi)
  *  POST /admin/ayna/permits/:driverId/check     AYNA-da yoxla
@@ -67,10 +67,7 @@ router.put('/settings', wrap(async (req, res) => {
     if (b.requirePermit) permits.enforce().catch(() => {});
   }
   if (b.regions) {
-    const { mode, cityIds } = b.regions;
-    const ids = Array.isArray(cityIds) ? [...new Set(cityIds.map(String))] : null;
-    if (!['ALL', 'LIST'].includes(mode) || !ids || ids.length > 300 || !ids.every((x) => /^[0-9a-f]{24}$/i.test(x))) throw new AppError('VALIDATION_ERROR', 'regions: { mode, cityIds }', 400);
-    await setSetting('aynaRegions', { mode, cityIds: ids });
+    await setSetting('aynaRegions', await regions.prepare(b.regions));
     permits.enforce().catch(() => {});
   }
   if (b.operator) {

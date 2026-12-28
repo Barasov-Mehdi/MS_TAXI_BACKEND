@@ -120,15 +120,31 @@ const view = (p, now = new Date()) => (p ? {
   status: p.status, source: p.source, checkedAt: p.checkedAt, note: p.note, problems: problems(p, now), valid: isValid(p, now),
 } : { status: null, problems: problems(null), valid: false });
 
-/** Sürücü özü doldurur / dəyişir: yoxlanana qədər PENDING. */
+/** Sürücünün öz ekranı üçün. required: bu sürücüyə onlayn olmaq üçün lazımdırmı. FİN geri qaytarılmır, yalnız yazılıb-yazılmadığı. */
+async function forDriver(driverId) {
+  const [p, d, settings] = await Promise.all([
+    DriverPermit.findOne({ driverId }).select('+fin').lean(),
+    Driver.findById(driverId).select('cityId location').lean(),
+    getSettings(),
+  ]);
+  const required = cfg.permitRequired(settings) && !!d && (await regions.driversInScope([d], settings)).size > 0;
+  return { ...view(p), hasFin: !!(p && p.fin), required };
+}
+
+/** Sürücü özü doldurur / dəyişir: yoxlanana qədər PENDING. Heç nə dəyişməyibsə təsdiq qalır. */
 async function saveByDriver(driverId, body) {
   const { note, ...data } = clean(body);
-  const p = await DriverPermit.findOneAndUpdate(
-    { driverId },
-    { $set: { ...data, status: 'PENDING', checkedAt: null, checkedBy: null } },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
-  ).lean();
-  return view(p);
+  const cur = (await DriverPermit.findOne({ driverId }).select('+fin').lean()) || {};
+  const same = (a, b) => (a instanceof Date || b instanceof Date ? +new Date(a || 0) === +new Date(b || 0) : (a || '') === (b || ''));
+  const changed = Object.keys(data).some((k) => !same(cur[k], data[k]));
+  if (changed || !cur._id) {
+    await DriverPermit.updateOne(
+      { driverId },
+      { $set: { ...data, status: 'PENDING', source: 'MANUAL', checkedAt: null, checkedBy: null } },
+      { upsert: true, setDefaultsOnInsert: true }
+    );
+  }
+  return forDriver(driverId);
 }
 
 /** Admin doldurur; status: APPROVED | REJECTED | PENDING verilə bilər. Natamam sənəd təsdiqlənmir. */
@@ -227,4 +243,4 @@ async function list({ filter = '', q = '', page = 1 } = {}, driverQuery = {}) {
 
 const isActive = (settings) => cfg.permitRequired(settings);
 
-module.exports = { isActive, clean, problems, isValid, blockedReasons, blockedForOrder, onlineBlock, enforce, view, saveByDriver, saveByAdmin, checkWithAyna, list };
+module.exports = { isActive, clean, problems, isValid, blockedReasons, blockedForOrder, onlineBlock, enforce, view, forDriver, saveByDriver, saveByAdmin, checkWithAyna, list };

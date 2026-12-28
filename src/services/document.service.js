@@ -5,7 +5,7 @@ const { AppError } = require('../utils/errors');
 
 const BUCKET = 'driverDocs';
 const MAX_BYTES = 8 * 1024 * 1024;
-const { DOC_TYPES: TYPES, DOC_LABELS } = require('../utils/documentTypes');
+const { DOC_TYPES: TYPES, OPTIONAL_DOC_TYPES: OPTIONAL, DOC_LABELS } = require('../utils/documentTypes');
 
 const LABELS = DOC_LABELS;
 
@@ -28,7 +28,7 @@ function sniff(buf) {
 }
 
 function assertType(type) {
-  if (!TYPES.includes(type)) throw new AppError('VALIDATION_ERROR', 'Sənəd növü düzgün deyil', 400);
+  if (!TYPES.includes(type) && !OPTIONAL.includes(type)) throw new AppError('VALIDATION_ERROR', 'Sənəd növü düzgün deyil', 400);
 }
 
 function publicDoc(d) {
@@ -50,11 +50,13 @@ function publicDoc(d) {
 async function listForDriver(driverId) {
   const docs = await DriverDocument.find({ driverId }).lean();
   const byType = new Map(docs.map((d) => [d.type, d]));
-  const items = TYPES.map((type) => {
+  const item = (type) => {
     const d = byType.get(type);
     return d ? publicDoc(d) : { type, label: LABELS[type], status: 'MISSING' };
-  });
-  return { documents: items, summary: summarize(items) };
+  };
+  const items = TYPES.map(item);
+  // Xülasə (6/6) yalnız məcburi şəkillərdəndir; icazə sənədlərinin şəkilləri ayrıca göstərilir
+  return { documents: [...items, ...OPTIONAL.map((t) => ({ ...item(t), optional: true }))], summary: summarize(items) };
 }
 
 function summarize(items) {

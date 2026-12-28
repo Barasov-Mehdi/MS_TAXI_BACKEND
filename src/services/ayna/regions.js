@@ -1,35 +1,60 @@
 /**
- * AYNA tələblərinin tətbiq olunduğu bölgələr (ayar: aynaRegions = { mode: 'ALL' | 'LIST', cityIds: [] }).
+ * AYNA tələblərinin tətbiq olunduğu bölgələr — siyahını baş admin özü seçir.
+ *  ayar: aynaRegions = { v: 2, mode: 'ALL' | 'LIST', cityIds: [], basis }
  *  ALL  — bütün ölkə (standart)
- *  LIST — yalnız məcburi bölgələr: LOCKED + adminin əlavə etdiyi. Qalan bölgələrdə sənəd tələb olunmur və məlumat göndərilmir.
+ *  LIST — yalnız seçilən bölgələr. Qalanlarında sənəd tələb olunmur və məlumat göndərilmir.
+ * AYNA-nın məcburi dediyi əsas bölgələrdən (CORE) biri çıxarılanda əsas (yazılı cavabın nömrəsi / tarixi) yazılmalıdır:
+ * yoxlama zamanı "niyə göndərilmir" sualına cavab jurnalda qalır.
  *
  * Qayda BÖLGƏYƏ görədir, sürücüyə görə yox: sifariş məcburi bölgədə götürülürsə və ya sürücü oradadırsa / oranın sürücüsüdürsə
  * tələb işləyir. Bölgəsi bilinməyən hal məcburi sayılır.
  * Göndərilməyən heç nə itmir: sifariş tarixçəsi bazada qalır, qayda dəyişsə /admin/ayna/backfill ilə göndərilir.
  */
 const { City, Driver } = require('../../models');
+const { AppError } = require('../../utils/errors');
 const { getSettings } = require('../settings.service');
 const live = require('../liveLocation.service');
 const cityService = require('../city.service');
 const cfg = require('./config');
 
-// Siyahıdan çıxarıla bilməz. Xırdalan və Abşeron Bakı ilə bitişikdir: Bakının kənarı ən yaxın mərkəzə görə onlara düşə bilir.
-const LOCKED = [
-  'Bakı', 'Sumqayıt', 'Gəncə', 'Xırdalan', 'Abşeron',
-  'Naxçıvan', 'Babək', 'Culfa', 'Kəngərli', 'Ordubad', 'Sədərək', 'Şahbuz', 'Şərur',
-];
+const CORE = ['Bakı', 'Sumqayıt', 'Gəncə', 'Naxçıvan'];
+/** İlk açılışda seçili gələnlər (təklif): əsas bölgələr + onlara bitişik / daxil olanlar. Hamısı dəyişdirilə bilər. */
+const SUGGESTED = [...CORE, 'Xırdalan', 'Abşeron', 'Babək', 'Culfa', 'Kəngərli', 'Ordubad', 'Sədərək', 'Şahbuz', 'Şərur'];
 
-let locked = { at: 0, ids: [] };
-async function lockedIds() {
-  if (Date.now() - locked.at > 60_000) locked = { at: Date.now(), ids: (await City.find({ name: { $in: LOCKED } }).select('_id').lean()).map((c) => String(c._id)) };
-  return locked.ids;
+const idCache = new Map(); // adlar → { at, ids }
+async function idsOf(names) {
+  const key = names.length;
+  const c = idCache.get(key);
+  if (c && Date.now() - c.at < 60_000) return c.ids;
+  const ids = (await City.find({ name: { $in: names } }).select('_id').lean()).map((x) => String(x._id));
+  idCache.set(key, { at: Date.now(), ids });
+  return ids;
+}
+
+/** Seçilmiş siyahı. Köhnə yazı (v yoxdur): kilidli bölgələr siyahıda ayrıca saxlanılmırdı. */
+async function selected(r) {
+  const own = (r.cityIds || []).map(String);
+  return new Set(r.v === 2 ? own : [...(await idsOf(SUGGESTED)), ...own]);
 }
 
 /** null → bütün ölkə; əks halda məcburi şəhərlərin id-ləri. */
 async function mandatory(settings) {
   const r = settings && settings.aynaRegions;
-  if (!r || r.mode !== 'LIST') return null;
-  return new Set([...(await lockedIds()), ...(r.cityIds || []).map(String)]);
+  return !r || r.mode !== 'LIST' ? null : selected(r);
+}
+
+/** Panel seçimini yoxlayıb yazılacaq ayarı qaytarır. */
+async function prepare({ mode, cityIds, basis } = {}) {
+  const bad = (code, m) => new AppError(code, m, 400);
+  const ids = Array.isArray(cityIds) ? [...new Set(cityIds.map(String))] : null;
+  if (!['ALL', 'LIST'].includes(mode) || !ids || ids.length > 300 || !ids.every((x) => /^[0-9a-f]{24}$/i.test(x))) throw bad('VALIDATION_ERROR', 'regions: { mode, cityIds }');
+  const text = String(basis || '').trim().slice(0, 300);
+  if (mode === 'LIST') {
+    if (!ids.length) throw bad('VALIDATION_ERROR', 'Ən azı bir bölgə seçin');
+    const missing = (await City.find({ name: { $in: CORE }, _id: { $nin: ids } }).select('name').lean()).map((c) => c.name);
+    if (missing.length && text.length < 5) throw bad('BASIS_REQUIRED', `${missing.join(', ')} siyahıda yoxdur: AYNA-nın yazılı cavabının nömrəsini və ya tarixini yazın`);
+  }
+  return { v: 2, mode, cityIds: ids, basis: text };
 }
 
 /** cityIds: məlum bölgələr (boşlar atılır). Biri məcburidirsə və ya heç biri bilinmirsə → tələb işləyir. */
@@ -87,15 +112,16 @@ async function orderNeedsPermit(cityId, settings) {
   return cfg.permitRequired(settings) && decide(await mandatory(settings), [cityId]);
 }
 
-/** Panel üçün: { mode, cities: [{ _id, name, on, locked }] } */
+/** Panel üçün: { mode, basis, cities: [{ _id, name, on, core }] }. "Bütün ölkə" rejimində ilk seçim SUGGESTED-dir. */
 async function view(settings) {
   const r = settings.aynaRegions || {};
-  const on = new Set((r.cityIds || []).map(String));
+  const on = await selected(r);
   const cities = await City.find().sort({ sortOrder: 1, name: 1 }).select('name').lean();
   return {
     mode: r.mode === 'LIST' ? 'LIST' : 'ALL',
-    cities: cities.map((c) => ({ _id: String(c._id), name: c.name, locked: LOCKED.includes(c.name), on: LOCKED.includes(c.name) || on.has(String(c._id)) })),
+    basis: r.basis || '',
+    cities: cities.map((c) => ({ _id: String(c._id), name: c.name, core: CORE.includes(c.name), on: on.has(String(c._id)) })),
   };
 }
 
-module.exports = { LOCKED, decide, mandatory, orderCity, driversInScope, driverIdsInScope, ordersInScope, orderNeedsPermit, view };
+module.exports = { CORE, SUGGESTED, prepare, decide, mandatory, orderCity, driversInScope, driverIdsInScope, ordersInScope, orderNeedsPermit, view };
