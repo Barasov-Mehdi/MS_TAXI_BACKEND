@@ -9,9 +9,10 @@ const orderService = require('../services/order.service');
 const dispatchService = require('../services/dispatch.service');
 const locationService = require('../services/location.service');
 const presence = require('../services/driverPresence.service');
+const aynaPermits = require('../services/ayna/permits');
 const {
   Order, Vehicle, WalletTransaction, OrderIssue, Customer, User, Driver, TripEarning,
-  Rating, OrderStatusHistory, DriverDeleteRequest,
+  Rating, OrderStatusHistory, DriverDeleteRequest, DriverPermit,
 } = require('../models');
 const { OrderStatus } = require('../utils/orderStatus');
 const { publicUser } = require('../services/auth.service');
@@ -423,6 +424,9 @@ router.post('/online', async (req, res, next) => {
         { balanceMinor: req.driver.walletBalanceMinor || 0, minimumMinor: st.minimumDriverBalance || 0 }
       );
     }
+    // İcazə sənədləri (AYNA): ayar açıqdırsa natamam / vaxtı keçmiş sənədlə onlayn olmaq olmur
+    const permitIssue = await aynaPermits.onlineBlock(req.driver._id, st);
+    if (permitIssue) throw new AppError('DRIVER_NOT_VERIFIED', `İcazə sənədləriniz tam deyil: ${permitIssue}`, 403, { reason: 'PERMIT' });
     // Sessiya artıq açıqdırsa (tətbiq yenidən təsdiqləyir) onlayn müddəti sıfırlanmır
     const since = req.driver.isOnline && req.driver.onlineSince;
     Object.assign(req.driver, presence.onlineSet());
@@ -671,6 +675,18 @@ function pct(part, whole) {
   if (!whole) return null;
   return Math.max(0, Math.min(100, Math.round((part / whole) * 100)));
 }
+
+/** İcazə sənədlərinin məlumatı (AYNA): sürücü özü doldurur, admin / AYNA yoxlayır. FİN geri qaytarılmır. */
+router.get('/permit', async (req, res, next) => {
+  try {
+    ok(res, { permit: aynaPermits.view(await DriverPermit.findOne({ driverId: req.driver._id }).lean()) });
+  } catch (e) { next(e); }
+});
+router.put('/permit', async (req, res, next) => {
+  try {
+    ok(res, { permit: await aynaPermits.saveByDriver(req.driver._id, req.body || {}) });
+  } catch (e) { next(e); }
+});
 
 router.get('/profile/summary', async (req, res, next) => {
   try {

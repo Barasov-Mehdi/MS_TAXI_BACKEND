@@ -92,6 +92,9 @@ app.use('/drivers', require('./routes/driver.routes'));
 app.use('/geo', require('./routes/geo.routes'));
 app.use('/admin/known-places', require('./routes/admin.places.routes'));
 app.use('/admin/traffic-lights', require('./routes/admin.trafficLights.routes'));
+app.use('/admin/ayna', require('./routes/admin.ayna.routes'));
+app.use('/admin/map-search', require('./routes/admin.mapSearch.routes'));
+app.use('/ayna/v1', require('./routes/ayna.routes'));
 app.use('/admin/road-alerts', require('./routes/admin.roadAlerts.routes'));
 app.use('/admin/billboards', require('./routes/admin.billboards.routes'));
 app.use('/admin', require('./routes/admin.routes'));
@@ -156,6 +159,8 @@ async function start() {
   require('./services/news.service').startScheduler(undefined, { isLeader });
   // Planlı (avtomatik) sifarişlər: vaxtı çatanda sifariş yaradılır, 15 dəq əvvəl xatırlatma
   require('./services/scheduledRide.service').startScheduler(undefined, { isLeader });
+  // AYNA: sifariş statusları, avtomobil statusu, iş / istirahət vaxtı (AYNA_MODE, bax services/ayna/config.js)
+  require('./services/ayna').start({ isLeader });
   // Köhnə bitmiş sifarişlərin arxivi (ORDER_ARCHIVE_AFTER_DAYS verilibsə; yalnız liderdə)
   require('./services/archive.service').startScheduler(undefined, { isLeader });
   // Admin hesabatları üçün günlük xülasə (bitmiş günlər; yalnız liderdə)
@@ -187,6 +192,7 @@ async function shutdown(signal) {
   force.unref();
   try {
     await stopDispatchLoop();
+    await require('./services/ayna').stop().catch(() => {});
     require('./services/news.service').stopScheduler();
     require('./services/scheduledRide.service').stopScheduler();
     require('./services/archive.service').stopScheduler();

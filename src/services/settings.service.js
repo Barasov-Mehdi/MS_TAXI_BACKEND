@@ -132,6 +132,9 @@ const DEFAULTS = {
   // Sürücünün GPS-i hədəfə bu qədər metr yaxınlaşanda (sifarişsiz evə çatdı) filtr avtomatik sönür
   destinationFilterArriveMeters: 500,
 
+  // ---- AYNA (admin panel → AYNA və vergi): icazə sənədləri tam və təsdiqlənmiş olmayan sürücü onlayn ola bilmir ----
+  aynaRequirePermit: false,
+
   // ---- Unudulmuş əşya: sərnişin səfərdən sonra bu qədər saat ərzində bildirə bilər ----
   lostItemReportHours: 72,
 

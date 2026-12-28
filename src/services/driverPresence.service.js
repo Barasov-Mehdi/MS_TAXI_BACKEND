@@ -65,6 +65,8 @@ async function onlineBlockReason(driver, settings) {
   if (!driver.isVerified) return 'DRIVER_NOT_VERIFIED';
   if (await DriverDeleteRequest.exists({ driverId: driver._id, status: 'PENDING', selfRequested: true })) return 'DELETE_PENDING';
   if (!settings.negativeBalanceAllowed && (driver.walletBalanceMinor || 0) < (settings.minimumDriverBalance || 0)) return 'LOW_BALANCE';
+  // Buraxılış kartı / hazırlıq şəhadətnaməsi olmayan sürücüyə xidmət göstərmək olmaz (ayar: aynaRequirePermit)
+  if (settings.aynaRequirePermit && (await require('./ayna/permits').onlineBlock(driver._id, settings))) return 'DRIVER_NOT_VERIFIED';
   return null;
 }
 
