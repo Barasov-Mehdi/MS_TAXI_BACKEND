@@ -240,9 +240,12 @@ router.patch(
  */
 router.patch('/me/city', async (req, res, next) => {
   try {
-    if (req.driver.cityId) throw new AppError('CITY_LOCKED', 'Şəhəri dəyişmək üçün ofislə əlaqə saxlayın', 409);
+    // Köhnə bazadan köçürülən sürücüdə artıq mövcud olmayan şəhərin id-si qala bilər: /me "şəhər yoxdur" göstərir,
+    // seçəndə isə "kilidlidir" xətası gəlirdi. Şəhər həqiqətən varsa kilid qalır, yoxdursa sürücü yenidən seçir.
+    const stale = !!req.driver.cityId && !(await cityService.getCity(req.driver.cityId));
+    if (req.driver.cityId && !stale) throw new AppError('CITY_LOCKED', 'Şəhəri dəyişmək üçün ofislə əlaqə saxlayın', 409);
     const city = await cityService.requireActiveCity(req.body && req.body.cityId);
-    const r = await Driver.updateOne({ _id: req.driver._id, cityId: null }, { $set: { cityId: city._id } });
+    const r = await Driver.updateOne({ _id: req.driver._id, ...(stale ? {} : { cityId: null }) }, { $set: { cityId: city._id } });
     if (!r.modifiedCount) throw new AppError('CITY_LOCKED', 'Şəhəri dəyişmək üçün ofislə əlaqə saxlayın', 409);
     ok(res, { city: cityService.publicCity(city) });
   } catch (e) { next(e); }
