@@ -51,7 +51,7 @@ const audit = (req, action, entityId, newValue) =>
 
 adminRouter.get('/', async (req, res, next) => {
   try {
-    ok(res, await svc.list());
+    ok(res, await svc.list(req.query));
   } catch (e) { next(e); }
 });
 

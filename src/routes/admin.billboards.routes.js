@@ -28,7 +28,7 @@ const wrap = (fn) => async (req, res, next) => {
   }
 };
 
-router.get('/', wrap(async (req, res) => ok(res, await svc.list())));
+router.get('/', wrap(async (req, res) => ok(res, await svc.list(req.query))));
 router.get('/:id/stats', wrap(async (req, res) => ok(res, await sponsored.daily(req.params.id, req.query.days))));
 router.post('/', wrap(async (req, res) => {
   const r = await svc.create(req.body || {}, req.user._id);

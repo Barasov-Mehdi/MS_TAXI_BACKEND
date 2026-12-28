@@ -33,6 +33,7 @@ const billboardSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+billboardSchema.index({ location: '2dsphere' });
 billboardSchema.index({ active: 1, endAt: 1, startAt: 1 });
 
 module.exports = mongoose.model('Billboard', billboardSchema);

@@ -1031,7 +1031,13 @@ router.get('/traffic-lights', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// Reklam lövhələri (bilbord): sürücüdə yalnız şəkil, kart açılmır
+/** Xəritə nişanları bölgə-bölgə: ?t=5157-3040.etag,... (services/mapSigns.service.js) */
+router.get('/map-signs', async (req, res, next) => {
+  try {
+    await require('../services/mapSigns.service').sendTiles(req, res, 'driver');
+  } catch (e) { next(e); }
+});
+// Reklam lövhələri (bilbord): sürücüdə yalnız şəkil, kart açılmır (köhnə versiyalar)
 router.get('/billboards', async (req, res, next) => {
   try {
     await require('../services/billboard.service').sendPayload(req, res, 'driver');

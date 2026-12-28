@@ -75,8 +75,12 @@ const toApp = (d) => ({
   link: d.linkUrl || '',
 });
 const DRIVER_KEYS = ['id', 'lng', 'lat', 'art', 'w', 'fmt', 'size']; // sürücüdə kart açılmır
+const toDriver = (d) => {
+  const a = toApp(d);
+  return Object.fromEntries(DRIVER_KEYS.map((k) => [k, a[k]]));
+};
 
-let cache = null; // { at, ids, customer: {etag, body}, driver: {etag, body} }
+let cache = null; // { at, customer: {etag, body}, driver: {etag, body} }
 let inflight = null;
 
 function pack(items) {
@@ -88,12 +92,8 @@ function pack(items) {
 async function build(now = new Date()) {
   const rows = await Billboard.find({ active: true, startAt: { $lte: now }, endAt: { $gte: now } }).sort({ _id: 1 }).limit(MAX_ITEMS).lean();
   return {
-    ids: new Set(rows.map((r) => String(r._id))),
     customer: pack(rows.map(toApp)),
-    driver: pack(rows.filter((r) => r.showDrivers !== false).map((r) => {
-      const a = toApp(r);
-      return Object.fromEntries(DRIVER_KEYS.map((k) => [k, a[k]]));
-    })),
+    driver: pack(rows.filter((r) => r.showDrivers !== false).map(toDriver)),
   };
 }
 
@@ -116,11 +116,17 @@ async function sendPayload(req, res, audience) {
 }
 
 // Statistika: ortaq hadisə yolu bu id-ləri də qəbul edir
-sponsored.addIdSource(async () => (await getPayload()).ids);
+/** Bu id-lərdən hazırda yayımda olanlar (statistika hadisələri üçün). */
+async function runningIds(ids, now = new Date()) {
+  const rows = await Billboard.find({ _id: { $in: ids }, active: true, startAt: { $lte: now }, endAt: { $gte: now } }).select({ _id: 1 }).lean();
+  return rows.map((r) => String(r._id));
+}
+sponsored.addIdSource(runningIds);
 
 let broadcastTimer = null;
-function changed() {
+function changed(points = null) {
   cache = null;
+  require('./mapSigns.service').touch(points);
   if (broadcastTimer) return;
   broadcastTimer = setTimeout(() => {
     broadcastTimer = null;
@@ -150,15 +156,12 @@ function adminView(d, stat) {
   };
 }
 
-async function list() {
-  const rows = await Billboard.find({}).sort({ active: -1, endAt: -1 }).limit(MAX_ITEMS).lean();
-  const t = await sponsored.totals(rows.map((r) => r._id), 30);
-  return { items: rows.map((r) => adminView(r, t[String(r._id)])) };
-}
+/** Siyahı (səhifə, axtarış, vəziyyət) və ya xəritənin görünən hissəsi — sponsoredPlace.pageOf. */
+const list = (query) => sponsored.pageOf(Billboard, 'title', adminView, query);
 
 async function create(body, userId) {
   const doc = await Billboard.create({ ...clean(body), createdBy: userId || null });
-  changed();
+  changed([doc.location.coordinates]);
   return { item: adminView(doc.toObject()) };
 }
 
@@ -167,21 +170,22 @@ async function update(id, body) {
   const doc = await Billboard.findById(id);
   if (!doc) return { error: 'NOT_FOUND' };
   if ((data.endAt || doc.endAt) <= (data.startAt || doc.startAt)) throw new Invalid('endAt', 'Bitmə tarixi başlamadan sonra olmalıdır');
+  const from = [...doc.location.coordinates];
   doc.set(data);
   await doc.save();
-  changed();
+  changed([from, [...doc.location.coordinates]]);
   return { item: adminView(doc.toObject()) };
 }
 
 async function remove(id) {
-  const r = await Billboard.deleteOne({ _id: id });
-  if (!r || !r.deletedCount) return { error: 'NOT_FOUND' };
-  changed();
+  const doc = await Billboard.findByIdAndDelete(id).lean();
+  if (!doc) return { error: 'NOT_FOUND' };
+  changed([doc.location.coordinates]);
   return { removed: true };
 }
 
 module.exports = {
-  clean, getPayload, sendPayload, list, create, update, remove,
+  clean, toApp, toDriver, getPayload, sendPayload, list, create, update, remove,
   _resetForTests: () => {
     cache = null;
     inflight = null;

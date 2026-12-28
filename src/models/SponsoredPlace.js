@@ -65,6 +65,7 @@ const sponsoredPlaceSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+sponsoredPlaceSchema.index({ location: '2dsphere' });
 sponsoredPlaceSchema.index({ active: 1, endAt: 1, startAt: 1 });
 
 module.exports = mongoose.model('SponsoredPlace', sponsoredPlaceSchema);

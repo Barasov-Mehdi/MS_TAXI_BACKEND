@@ -32,7 +32,7 @@ function validPoint(lat, lng) {
 
 const round6 = (v) => Math.round(v * 1e6) / 1e6;
 
-/** Sürücü tətbiqi üçün yığcam siyahı: [[id, lng, lat], ...] (id — son 8 simvol, yalnız açar kimi). */
+/** YALNIZ köhnə tətbiq versiyaları üçün (yeniləri: mapSigns.service.js). Bütün ölkə: [[id, lng, lat], ...] (id — son 8 simvol, yalnız açar kimi). */
 async function buildPayload() {
   const rows = await TrafficLight.find({ active: true })
     .select({ location: 1 })
@@ -95,8 +95,10 @@ function scheduleBroadcast() {
   if (broadcastTimer.unref) broadcastTimer.unref();
 }
 
-function changed() {
+/** points: dəyişən nöqtələrin [lng, lat] yerləri (köhnə və yeni). */
+function changed(points = null) {
   invalidate();
+  require('./mapSigns.service').touch(points);
   scheduleBroadcast();
 }
 
@@ -155,13 +157,14 @@ async function create({ lat, lng, note }, userId) {
     note: String(note || '').slice(0, 120),
     createdBy: userId || null,
   });
-  changed();
+  changed([[pt.lng, pt.lat]]);
   return { item: view(doc.toObject()) };
 }
 
 async function update(id, { lat, lng, note, active }) {
   const doc = await TrafficLight.findById(id);
   if (!doc) return { error: 'NOT_FOUND' };
+  const from = [...doc.location.coordinates];
   if (lat !== undefined || lng !== undefined) {
     const pt = validPoint(lat, lng);
     if (!pt) return { error: 'INVALID_LOCATION' };
@@ -171,7 +174,7 @@ async function update(id, { lat, lng, note, active }) {
   if (active !== undefined) doc.active = !!active;
   if (doc.source === 'osm') doc.edited = true;
   await doc.save();
-  changed();
+  changed([from, [...doc.location.coordinates]]);
   return { item: view(doc.toObject()) };
 }
 
@@ -186,7 +189,7 @@ async function remove(id) {
   } else {
     await TrafficLight.deleteOne({ _id: doc._id });
   }
-  changed();
+  changed([[...doc.location.coordinates]]);
   return { removed: true, hidden: doc.source === 'osm' };
 }
 
@@ -211,6 +214,7 @@ async function seedIfEmpty() {
     if (!e || e.code !== 11000) throw e;
   }
   cache = null;
+  if (inserted) await require('./mapSigns.service').touch(null);
   return { inserted };
 }
 

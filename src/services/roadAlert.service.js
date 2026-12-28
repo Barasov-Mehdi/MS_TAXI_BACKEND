@@ -23,17 +23,20 @@ let broadcastTimer = null;
 const round6 = (v) => Math.round(v * 1e6) / 1e6;
 const codeOf = (r) => (r.kind === 'camera' ? 1 : r.signals ? 3 : 2);
 
-/** Yığcam siyahı: [[lng, lat, növ, hədd, istiqamət], ...]; növ: 1 radar, 2 piyada keçidi, 3 işıqforlu piyada keçidi. */
+/** Tətbiq üçün sətir: [lng, lat, növ, hədd, istiqamət]; növ: 1 radar, 2 piyada keçidi, 3 işıqforlu piyada keçidi. */
+function toApp(r) {
+  const base = [round6(r.location.coordinates[0]), round6(r.location.coordinates[1]), codeOf(r)];
+  return r.kind === 'camera' ? [...base, r.limit || 0, r.bearing == null ? -1 : r.bearing] : base;
+}
+
+/** Bütün ölkənin siyahısı — YALNIZ köhnə tətbiq versiyaları üçün. Yeniləri bölgə-bölgə alır: mapSigns.service.js */
 async function buildPayload() {
   const rows = await RoadAlert.find({ active: true })
     .select({ location: 1, kind: 1, limit: 1, bearing: 1, signals: 1 })
     .sort({ _id: 1 })
     .limit(MAX_ITEMS)
     .lean();
-  const items = rows.map((r) => {
-    const base = [round6(r.location.coordinates[0]), round6(r.location.coordinates[1]), codeOf(r)];
-    return r.kind === 'camera' ? [...base, r.limit || 0, r.bearing == null ? -1 : r.bearing] : base;
-  });
+  const items = rows.map(toApp);
   const json = JSON.stringify(items);
   const etag = `"ra-${crypto.createHash('sha1').update(json).digest('hex').slice(0, 16)}"`;
   return { etag, body: `{"success":true,"data":{"etag":${JSON.stringify(etag)},"items":${json}},"error":null,"meta":{}}` };
@@ -63,8 +66,10 @@ async function sendPayload(req, res) {
   return res.type('application/json').send(p.body);
 }
 
-function changed() {
+/** points: dəyişən nöqtələrin [lng, lat] yerləri (köhnə və yeni). */
+function changed(points = null) {
   cache = null;
+  require('./mapSigns.service').touch(points);
   if (broadcastTimer) return;
   broadcastTimer = setTimeout(() => {
     broadcastTimer = null;
@@ -150,13 +155,14 @@ async function create({ kind, lat, lng, limit, bearing }, userId) {
     source: 'admin',
     createdBy: userId || null,
   });
-  changed();
+  changed([[pt.lng, pt.lat]]);
   return { item: view(doc.toObject()) };
 }
 
 async function update(id, { lat, lng, limit, bearing, active }) {
   const doc = await RoadAlert.findById(id);
   if (!doc) return { error: 'NOT_FOUND' };
+  const from = [...doc.location.coordinates];
   if (lat !== undefined || lng !== undefined) {
     const pt = validPoint(lat, lng);
     if (!pt) return { error: 'INVALID_LOCATION' };
@@ -167,7 +173,7 @@ async function update(id, { lat, lng, limit, bearing, active }) {
   if (active !== undefined) doc.active = !!active;
   if (doc.source === 'osm') doc.edited = true;
   await doc.save();
-  changed();
+  changed([from, [...doc.location.coordinates]]);
   return { item: view(doc.toObject()) };
 }
 
@@ -182,7 +188,7 @@ async function remove(id) {
   } else {
     await RoadAlert.deleteOne({ _id: doc._id });
   }
-  changed();
+  changed([[...doc.location.coordinates]]);
   return { removed: true, hidden };
 }
 
@@ -219,11 +225,12 @@ async function seedOnce() {
   }
   await SystemSetting.updateOne({ key: SEED_FLAG }, { $set: { value: new Date().toISOString() } }, { upsert: true });
   cache = null;
+  if (inserted) await require('./mapSigns.service').touch(null);
   return { inserted };
 }
 
 module.exports = {
-  getPayload, sendPayload, changed, listBox, stats, create, update, remove, seedOnce, KINDS, SEED_FLAG,
+  toApp, getPayload, sendPayload, changed, listBox, stats, create, update, remove, seedOnce, KINDS, SEED_FLAG,
   _resetForTests: () => {
     cache = null;
     inflight = null;

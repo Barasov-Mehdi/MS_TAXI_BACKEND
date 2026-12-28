@@ -125,6 +125,9 @@ async function start() {
   require('./services/roadAlert.service').seedOnce()
     .then((r) => r.inserted && console.log(`[radar] ${r.inserted} nöqtə əlavə olundu`))
     .catch((e) => console.error('[radar] siyahı yazılmadı', e && e.message));
+  // Reklamların bölgə indeksi (MONGO_AUTO_INDEX=false olanda da qurulsun: onsuz hər bölgə sorğusu bütün siyahını oxuyur)
+  Promise.all([require('./models').Billboard.createIndexes(), require('./models').SponsoredPlace.createIndexes()])
+    .catch((e) => console.error('[reklam] indeks qurulmadı', e && e.message));
   await require('./services/city.service').seedCities().catch((e) => console.error('[city] seed failed', e));
   await require('./services/pricing.service').migrateLegacyVehicleTypes().catch((e) => console.error('[pricing] migrate failed', e));
   // Təhlükəli tarif / pulsuz promo xəbərdarlığı (yalnız log, heç nə dəyişmir)

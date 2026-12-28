@@ -159,7 +159,7 @@ function clean(body, { partial = false } = {}) {
 
 // ---------------------------------------------------------------- müştəri siyahısı (ETag)
 
-let cache = null; // { at, etag, body, ids:Set }
+let cache = null; // { at, etag, body }
 let inflight = null;
 
 /** Tətbiq üçün yığcam obyekt (daxili qeyd, kim yaradıb — göndərilmir). */
@@ -207,7 +207,6 @@ async function buildPayload(now = new Date()) {
   const etag = `"sp-${crypto.createHash('sha1').update(json).digest('hex').slice(0, 16)}"`;
   return {
     etag,
-    ids: new Set(items.map((i) => i.id)),
     body: `{"success":true,"data":{"etag":${JSON.stringify(etag)},"items":${json}},"error":null,"meta":{}}`,
   };
 }
@@ -261,8 +260,10 @@ function scheduleBroadcast() {
 }
 
 /** Admin dəyişikliyi: keş təmizlənir + tətbiqlərə xəbər. */
-function changed() {
+function changed(points = null) {
   invalidate();
+  idMemo.clear();
+  require('./mapSigns.service').touch(points);
   scheduleBroadcast();
 }
 
@@ -285,18 +286,45 @@ function scheduleFlush() {
 const idSources = [];
 const addIdSource = (fn) => idSources.push(fn);
 
+/** Bu id-lərdən hazırda yayımda olanlar (statistika hadisələri üçün). */
+async function runningIds(ids, now = new Date()) {
+  const rows = await SponsoredPlace.find({ _id: { $in: ids }, active: true, startAt: { $lte: now }, endAt: { $gte: now } }).select({ _id: 1 }).lean();
+  return rows.map((r) => String(r._id));
+}
+addIdSource(runningIds);
+
+// Yüz minlərlə reklam ola bilər: bütün id-lər yaddaşda saxlanmır, yalnız gələnlər yoxlanır və nəticə ID_TTL_MS yadda qalır
+const ID_TTL_MS = 60_000;
+const ID_MAX = 50_000;
+const idMemo = new Map(); // id → [vaxt, var / yox]
+async function knownIds(ids, now) {
+  const ok = new Set();
+  const ask = [];
+  for (const id of new Set(ids)) {
+    const m = idMemo.get(id);
+    if (m && now - m[0] < ID_TTL_MS) { if (m[1]) ok.add(id); } else if (/^[0-9a-f]{24}$/i.test(id)) ask.push(id);
+  }
+  if (ask.length) {
+    const found = new Set((await Promise.all(idSources.map((fn) => fn(ask, new Date(now))))).flat());
+    if (idMemo.size > ID_MAX) idMemo.clear();
+    for (const id of ask) {
+      idMemo.set(id, [now, found.has(id)]);
+      if (found.has(id)) ok.add(id);
+    }
+  }
+  return ok;
+}
+
 /** Tətbiqdən gələn hadisələr: [{id, t}] (t: v | t | n). Naməlum / aktiv olmayan id-lər atılır. */
 async function recordEvents(events, now = Date.now()) {
   if (!Array.isArray(events) || !events.length) return { accepted: 0 };
-  const sets = [(await getPayload()).ids];
-  for (const fn of idSources) sets.push(await fn().catch(() => new Set()));
-  const known = (id) => sets.some((s) => s.has(id));
+  const known = await knownIds(events.slice(0, MAX_EVENTS).map((e) => String((e && e.id) || '')), now);
   const day = dayOf(now);
   let accepted = 0;
   for (const e of events.slice(0, MAX_EVENTS)) {
     const id = e && String(e.id || '');
     const f = e && FIELD[e.t];
-    if (!f || !known(id)) continue;
+    if (!f || !known.has(id)) continue;
     const k = `${id}|${day}`;
     const row = pending.get(k) || { views: 0, taps: 0, navs: 0 };
     row[f] += 1;
@@ -422,16 +450,47 @@ function adminView(d, stat) {
   };
 }
 
-async function list() {
-  const rows = await SponsoredPlace.find({}).sort({ active: -1, endAt: -1 }).limit(MAX_ITEMS).lean();
+/**
+ * Admin siyahısı (reklam lövhələri də bunu işlədir).
+ *  page → səhifə-səhifə: { items, total, page, pages }, q — adda axtarış, status — running | scheduled | expired | off
+ *  minLat, minLng, maxLat, maxLng → xəritənin görünən hissəsi (ən çox 400), statistikasız
+ *  heç biri yoxdursa (köhnə panel) — ilk MAX_ITEMS
+ */
+const PAGE = 50;
+async function pageOf(Model, nameField, view, query = {}) {
+  const box = [query.minLng, query.minLat, query.maxLng, query.maxLat].map(Number);
+  if (box.every(Number.isFinite)) {
+    const rows = await Model.find({
+      location: { $geoWithin: { $geometry: { type: 'Polygon', coordinates: [[[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]], [box[0], box[1]]]] } } },
+    }).limit(400).lean();
+    return { items: rows.map((r) => view(r)) };
+  }
+  const now = new Date();
+  const filter = {
+    running: { active: true, startAt: { $lte: now }, endAt: { $gte: now } },
+    scheduled: { active: true, startAt: { $gt: now } },
+    expired: { active: true, endAt: { $lt: now } },
+    off: { active: false },
+  }[query.status] || {};
+  const q = str(query.q, 60);
+  if (q) filter[nameField] = { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+  const page = Math.max(1, Math.floor(Number(query.page)) || 1);
+  const all = query.page === undefined;
+  const find = Model.find(filter).sort({ active: -1, endAt: -1, _id: 1 });
+  const [rows, total] = await Promise.all([
+    (all ? find.limit(MAX_ITEMS) : find.skip((page - 1) * PAGE).limit(PAGE)).lean(),
+    all ? null : Model.countDocuments(filter),
+  ]);
   const t = await totals(rows.map((r) => r._id), 30);
-  return { items: rows.map((r) => adminView(r, t[String(r._id)])) };
+  const items = rows.map((r) => view(r, t[String(r._id)]));
+  return all ? { items } : { items, total, page, pages: Math.max(1, Math.ceil(total / PAGE)) };
 }
+const list = (query) => pageOf(SponsoredPlace, 'name', adminView, query);
 
 async function create(body, userId) {
   const data = clean(body);
   const doc = await SponsoredPlace.create({ ...data, entrance: data.entrance || undefined, footprint: data.footprint || undefined, createdBy: userId || null });
-  changed();
+  changed([data.location.coordinates]);
   return { item: adminView(doc.toObject()) };
 }
 
@@ -442,18 +501,19 @@ async function update(id, body) {
   const start = data.startAt || doc.startAt;
   const end = data.endAt || doc.endAt;
   if (end <= start) throw new Invalid('endAt', 'Bitmə tarixi başlamadan sonra olmalıdır');
+  const from = [...doc.location.coordinates];
   Object.entries(data).forEach(([k, v]) => {
     doc.set(k, v === null ? undefined : v);
   });
   await doc.save();
-  changed();
+  changed([from, [...doc.location.coordinates]]);
   return { item: adminView(doc.toObject()) };
 }
 
 async function remove(id) {
-  const r = await SponsoredPlace.deleteOne({ _id: id });
-  if (!r || !r.deletedCount) return { error: 'NOT_FOUND' };
-  changed();
+  const doc = await SponsoredPlace.findByIdAndDelete(id).lean();
+  if (!doc) return { error: 'NOT_FOUND' };
+  changed([doc.location.coordinates]);
   return { removed: true };
 }
 
@@ -461,12 +521,13 @@ module.exports = {
   Invalid, clean, validPoint, dayOf, toApp,
   getPayload, sendPayload, invalidate, changed,
   recordEvents, addIdSource, flush, totals, daily,
-  list, create, update, remove,
+  pageOf, list, create, update, remove,
   CACHE_MS, MAX_EVENTS, BROADCAST_DELAY_MS,
   _resetForTests: () => {
     cache = null;
     inflight = null;
     pending = new Map();
+    idMemo.clear();
     if (flushTimer) clearTimeout(flushTimer);
     flushTimer = null;
     if (broadcastTimer) clearTimeout(broadcastTimer);

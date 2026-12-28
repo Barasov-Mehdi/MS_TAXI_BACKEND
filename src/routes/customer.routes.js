@@ -790,6 +790,12 @@ router.get('/road-alerts', async (req, res, next) => {
     await require('../services/roadAlert.service').sendPayload(req, res);
   } catch (e) { next(e); }
 });
+/** Xəritə nişanları bölgə-bölgə: ?t=5157-3040.etag,... (services/mapSigns.service.js) */
+router.get('/map-signs', async (req, res, next) => {
+  try {
+    await require('../services/mapSigns.service').sendTiles(req, res, 'customer');
+  } catch (e) { next(e); }
+});
 router.get('/billboards', async (req, res, next) => {
   try {
     await require('../services/billboard.service').sendPayload(req, res, 'customer');
