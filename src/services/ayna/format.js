@@ -26,6 +26,8 @@ function officialStatus(h) {
   // Sürücü qəbul edib imtina etdi: sifariş başqa sürücüyə gedir, bu avtomobil üçün imtinadır
   if (h.toStatus === 'SEARCHING_DRIVER') return from === 'ACTIVE' ? 'CANCELLED' : null;
   if (!to) return null;
+  // Sürücü tapılmamış ləğv: avtomobil / sürücü olmayıb, bildiriləcək daşıma yoxdur
+  if (to === 'CANCELLED' && !from) return null;
   // Admin başqa sürücü təyin etdi: status eynidir, avtomobil yeni
   if (h.toStatus === 'DRIVER_ASSIGNED' && from === 'ACTIVE') return 'ACTIVE';
   return to === from ? null : to;

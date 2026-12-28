@@ -8,6 +8,7 @@
 const mongoose = require('mongoose');
 const { Driver, Order, OrderStatusHistory, AynaEvent, AynaVehicleState, DriverWorkPeriod } = require('../../models');
 const cfg = require('./config');
+const regions = require('./regions');
 const { officialStatus, vehicleStatus } = require('./format');
 
 // Ayrı kolleksiya: ayarlar (SystemSetting) hər dəyişəndə bütün serverlərin ayar keşi silinir, token isə tez-tez yazılır
@@ -30,19 +31,37 @@ async function enqueue(rows) {
 
 // ---------------------------------------------------------------- sifariş
 
-/** Status tarixçəsinin sətri → hadisə. driverUser: imtina edən sürücünün istifadəçi id-si (sifarişdə artıq yazılmır). */
+/** İstifadəçi → sürücü id-si (dəyişmir, yaddaşda saxlanılır). */
+const driverOf = new Map();
+async function driverByUser(userId) {
+  const k = String(userId);
+  if (!driverOf.has(k)) {
+    const d = await Driver.findOne({ userId }).select('_id').lean();
+    if (!d) return null;
+    if (driverOf.size > 50_000) driverOf.clear();
+    driverOf.set(k, d._id);
+  }
+  return driverOf.get(k);
+}
+
+/**
+ * Status tarixçəsinin sətri → hadisə. Addımı sürücü atıbsa hadisə ONUNDUR: sonradan imtina edibsə və ya sifariş başqasına
+ * keçibsə, sifarişdə artıq başqa sürücü (və ya heç kim) yazılı olur.
+ */
 async function orderRow(h, order) {
   const status = officialStatus(h);
   if (!status) return null;
-  let driverId = order ? order.driverId : null;
-  if (h.toStatus === 'SEARCHING_DRIVER') {
-    const d = h.actorRole === 'DRIVER' && h.actorId ? await Driver.findOne({ userId: h.actorId }).select('_id').lean() : null;
-    driverId = d ? d._id : null;
-  }
+  const driverId = (h.actorRole === 'DRIVER' && h.actorId && (await driverByUser(h.actorId)))
+    || (order && h.toStatus !== 'SEARCHING_DRIVER' ? order.driverId : null);
   return { kind: 'order', key: `o:${h._id}`, at: h.createdAt, driverId, orderId: h.orderId, data: { status } };
 }
 
 // ---------------------------------------------------------------- avtomobil və iş vaxtı
+
+/** İş vaxtı həmişə bazaya yazılır, AYNA-ya yalnız məcburi bölgənin sürücüsü üçün gedir. */
+async function enqueueWork(driverId, rows) {
+  if (cfg.mode() === 'live' && (await regions.driverIdsInScope([driverId])).size) await enqueue(rows);
+}
 
 /** İş vaxtı: onlayn → açılır, oflayn → bağlanır. Aradakı müddət istirahət kimi göndərilir. */
 async function syncWork(driver, at) {
@@ -60,27 +79,34 @@ async function syncWork(driver, at) {
     const t = new Date(startAt).getTime();
     const rows = [{ kind: 'work', key: `w:${driver._id}:${t}:s`, at: startAt, driverId: driver._id, data: { period: 'WORK', startAt, endAt: null } }];
     if (prev && prev.endAt) rows.push({ kind: 'work', key: `r:${driver._id}:${t}:e`, at: startAt, driverId: driver._id, data: { period: 'REST', startAt: prev.endAt, endAt: startAt } });
-    await enqueue(rows);
+    await enqueueWork(driver._id, rows);
   } else if (!driver.isOnline && open) {
     if (open.startAt - new Date(at) > 5000) return; // köhnə hadisə (axın təkrar oxunur)
     const endAt = new Date(Math.max(new Date(open.startAt).getTime(), new Date(at).getTime()));
     const r = await DriverWorkPeriod.updateOne({ _id: open._id, endAt: null }, { $set: { endAt, endReason: driver.offlineReason || null } });
     if (!r.modifiedCount) return;
     const t = new Date(open.startAt).getTime();
-    await enqueue([
+    await enqueueWork(driver._id, [
       { kind: 'work', key: `w:${driver._id}:${t}:e`, at: endAt, driverId: driver._id, data: { period: 'WORK', startAt: open.startAt, endAt } },
       { kind: 'work', key: `r:${driver._id}:${endAt.getTime()}:s`, at: endAt, driverId: driver._id, data: { period: 'REST', startAt: endAt, endAt: null } },
     ]);
   }
 }
 
+/** Sürücü məcburi bölgədədir və ya oradan götürülən sifarişi aparır. */
+async function inScope(driver, order) {
+  if ((await regions.driversInScope([driver])).size) return true;
+  return !!order && (await regions.ordersInScope([order])).size > 0;
+}
+
 /** Avtomobilin statusu (dəyişibsə hadisə). work: iş vaxtını da hazırkı vəziyyətə uyğunlaşdır (yalnız reconcile). */
 async function refreshVehicle(driverId, at = new Date(), { work = false } = {}) {
-  const driver = await Driver.findById(driverId).select('isOnline currentOrderId onlineSince offlineReason').lean();
+  const driver = await Driver.findById(driverId).select('isOnline currentOrderId onlineSince offlineReason cityId location').lean();
   if (!driver) return;
   if (work) await syncWork(driver, at);
   if (cfg.mode() !== 'live') return;
-  const order = driver.currentOrderId ? await Order.findById(driver.currentOrderId).select('status').lean() : null;
+  const order = driver.currentOrderId ? await Order.findById(driver.currentOrderId).select('status cityId pickup driverId').lean() : null;
+  if (!(await inScope(driver, order))) return;
   const status = vehicleStatus(driver, order && order.status);
   const old = await AynaVehicleState.findById(driver._id).lean();
   if (old && old.status === status) return;
@@ -123,9 +149,11 @@ async function enqueueHistory(rows) {
   const need = cfg.mode() === 'live' ? rows.filter(officialStatus) : [];
   const drivers = new Map();
   if (!need.length) return { n: 0, drivers };
-  const orders = new Map((await Order.find({ _id: { $in: need.map((h) => h.orderId) } }).select('driverId').lean()).map((o) => [String(o._id), o]));
+  const orders = new Map((await Order.find({ _id: { $in: need.map((h) => h.orderId) } }).select('driverId cityId pickup').lean()).map((o) => [String(o._id), o]));
+  const scope = await regions.ordersInScope([...orders.values()]);
   const evs = [];
   for (const h of need) {
+    if (!scope.has(String(h.orderId))) continue;
     const row = await orderRow(h, orders.get(String(h.orderId)));
     evs.push(row);
     if (row.driverId) drivers.set(String(row.driverId), row.at);

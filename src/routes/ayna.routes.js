@@ -12,8 +12,9 @@ const { ok, AppError } = require('../utils/errors');
 const { Order, OrderStatusHistory, DriverWorkPeriod } = require('../models');
 const cfg = require('../services/ayna/config');
 const format = require('../services/ayna/format');
+const regions = require('../services/ayna/regions');
 const { orderRow } = require('../services/ayna/capture');
-const { snapshot } = require('../services/ayna/sender');
+const { snapshot, complete } = require('../services/ayna/sender');
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
 
@@ -30,6 +31,8 @@ router.use((req, res, next) => {
 const wrap = (fn) => async (req, res, next) => {
   try { await fn(req, res); } catch (e) { next(e); }
 };
+/** Kimliyi boş yazılar verilmir, sayı isə açıq göstərilir (incomplete). */
+const split = (rows) => ({ items: rows.filter(complete), incomplete: rows.filter((r) => !complete(r)).length });
 const oid = (d) => mongoose.Types.ObjectId.createFromTime(Math.floor(d.getTime() / 1000));
 /** from məcburidir; bir sorğuda ən çox 31 gün. cursor — əvvəlki cavabın nextCursor-u. */
 function window(q) {
@@ -47,13 +50,14 @@ router.get('/orders', wrap(async (req, res) => {
   const start = req.query.cursor ? { $gt: new mongoose.Types.ObjectId(String(req.query.cursor)) } : { $gte: oid(w.from) };
   const rows = await OrderStatusHistory.find({ _id: { ...start, $lt: oid(w.to) } }).sort({ _id: 1 }).limit(w.limit).lean();
   const need = rows.filter(format.officialStatus);
-  const orders = new Map((await Order.find({ _id: { $in: need.map((h) => h.orderId) } }).select('driverId').lean()).map((o) => [String(o._id), o]));
+  const orders = new Map((await Order.find({ _id: { $in: need.map((h) => h.orderId) } }).select('driverId cityId pickup').lean()).map((o) => [String(o._id), o]));
+  const scope = await regions.ordersInScope([...orders.values()]);
   const evs = [];
-  for (const h of need) evs.push(await orderRow(h, orders.get(String(h.orderId))));
-  ok(res, { items: await format.build(evs.filter(Boolean)), nextCursor: rows.length === w.limit ? String(rows[rows.length - 1]._id) : null });
+  for (const h of need) if (scope.has(String(h.orderId))) evs.push(await orderRow(h, orders.get(String(h.orderId))));
+  ok(res, { ...split(await format.build(evs.filter(Boolean))), nextCursor: rows.length === w.limit ? String(rows[rows.length - 1]._id) : null });
 }));
 
-router.get('/vehicles', wrap(async (req, res) => ok(res, { at: new Date().toISOString(), items: await snapshot() })));
+router.get('/vehicles', wrap(async (req, res) => ok(res, { at: new Date().toISOString(), ...split(await snapshot()) })));
 
 router.get('/work-periods', wrap(async (req, res) => {
   const w = window(req.query);
@@ -61,8 +65,9 @@ router.get('/work-periods', wrap(async (req, res) => {
   if (req.query.cursor) q._id = { $gt: new mongoose.Types.ObjectId(String(req.query.cursor)) };
   const rows = await DriverWorkPeriod.find(q).sort({ _id: 1 }).limit(w.limit).lean();
   const who = await format.identities(rows.map((r) => r.driverId));
+  const scope = await regions.driverIdsInScope(rows.map((r) => r.driverId));
   ok(res, {
-    items: rows.map((r) => ({ ...format.party(who.get(String(r.driverId))), period: 'WORK', startAt: r.startAt, endAt: r.endAt })),
+    ...split(rows.filter((r) => scope.has(String(r.driverId))).map((r) => ({ ...format.party(who.get(String(r.driverId))), period: 'WORK', startAt: r.startAt, endAt: r.endAt }))),
     nextCursor: rows.length === w.limit ? String(rows[rows.length - 1]._id) : null,
   });
 }));

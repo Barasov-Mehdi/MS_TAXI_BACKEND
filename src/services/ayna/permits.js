@@ -2,7 +2,11 @@
 const mongoose = require('mongoose');
 const { DriverPermit, Driver, User, Vehicle } = require('../../models');
 const { AppError } = require('../../utils/errors');
+const { getSettings } = require('../settings.service');
+const realtime = require('../../websocket/emitter');
+const adminFeed = require('../../websocket/adminFeed');
 const cfg = require('./config');
+const regions = require('./regions');
 const { post } = require('./transport');
 const { cleanPlate } = require('./format');
 
@@ -49,12 +53,65 @@ function problems(p, now = new Date()) {
 }
 const isValid = (p, now = new Date()) => !!p && p.status === 'APPROVED' && !problems(p, now).length;
 
-/** Qayda aktivdirsə (ayar: aynaRequirePermit) və icazə tam deyilsə → səbəb, əks halda null. */
+const NO_PLATE = 'avtomobilin nömrə nişanı yoxdur';
+/** Sürücülər → sənədsiz olanların səbəbi: Map(id → mətn). Sənədli olanlar siyahıda yoxdur. */
+async function blockedReasons(drivers) {
+  const out = new Map();
+  if (!drivers.length) return out;
+  const [rows, vehicles] = await Promise.all([
+    DriverPermit.find({ driverId: { $in: drivers.map((d) => d._id) } }).lean(),
+    Vehicle.find({ _id: { $in: drivers.map((d) => d.vehicleId).filter(Boolean) } }).select('plateNumber').lean(),
+  ]);
+  const byDriver = new Map(rows.map((p) => [String(p.driverId), p]));
+  const plates = new Map(vehicles.map((v) => [String(v._id), cleanPlate(v.plateNumber)]));
+  for (const d of drivers) {
+    const p = byDriver.get(String(d._id));
+    const plate = plates.get(String(d.vehicleId));
+    if (isValid(p) && plate) continue;
+    out.set(String(d._id), [...problems(p), !plate && NO_PLATE].filter(Boolean).join(', ') || 'sənədlər hələ təsdiqlənməyib');
+  }
+  return out;
+}
+
+/** Qayda aktivdirsə (cfg.permitRequired) və sürücü sənədsizdirsə → səbəb, əks halda null. */
 async function onlineBlock(driverId, settings) {
-  if (!settings || !settings.aynaRequirePermit) return null;
-  const p = await DriverPermit.findOne({ driverId }).lean();
-  if (isValid(p)) return null;
-  return problems(p).join(', ') || 'icazə sənədləri hələ təsdiqlənməyib';
+  if (!cfg.permitRequired(settings)) return null;
+  const d = await Driver.findById(driverId).select('vehicleId cityId location').lean();
+  if (d && !(await regions.driversInScope([d], settings)).size) return null; // bu bölgədə tələb yoxdur
+  return (await blockedReasons([d || { _id: driverId }])).get(String(driverId)) || null;
+}
+
+/** Sifariş məcburi bölgədə götürülürsə → sənədsiz sürücülər (id → səbəb). */
+async function blockedForOrder(drivers, orderCityId, settings) {
+  return (await regions.orderNeedsPermit(orderCityId, settings)) ? blockedReasons(drivers) : new Map();
+}
+
+/**
+ * Onlayn qalan sənədsiz sürücüləri oflayn edir (qayda açılanda, sənədin vaxtı bitəndə, admin "Sənədsiz" seçəndə).
+ * Sifarişi olan sürücüyə toxunulmur: səfəri bitirir, sonrakı yoxlamada oflayn olur (yeni sifariş də qəbul edə bilmir).
+ */
+async function enforce(onlyId = null) {
+  const settings = await getSettings();
+  if (!cfg.permitRequired(settings)) return 0;
+  const presence = require('../driverPresence.service');
+  const q = { isOnline: true, currentOrderId: null, ...(onlyId ? { _id: onlyId } : {}) };
+  let n = 0;
+  let last = null;
+  for (;;) {
+    const drivers = await Driver.find(last ? { $and: [q, { _id: { $gt: last } }] } : q).sort({ _id: 1 }).limit(500).select('vehicleId cityId location').lean();
+    if (!drivers.length) return n;
+    last = drivers[drivers.length - 1]._id;
+    const scope = await regions.driversInScope(drivers, settings);
+    for (const id of (await blockedReasons(drivers.filter((d) => scope.has(String(d._id))))).keys()) {
+      // Şərt təkrar yoxlanılır: bu arada sifariş alıbsa toxunulmur
+      const r = await Driver.updateOne({ _id: id, isOnline: true, currentOrderId: null }, { $set: presence.offlineSet(presence.REASON.ADMIN) });
+      if (!r.modifiedCount) continue;
+      n += 1;
+      realtime.toDriver(id, 'driver_offline', { reason: 'NOT_VERIFIED' });
+      adminFeed.driverChanged(id, 'offline');
+      await require('../dispatch.service').advanceOffersOfDriver(id, 'DRIVER_OFFLINE').catch(() => {});
+    }
+  }
 }
 
 const view = (p, now = new Date()) => (p ? {
@@ -168,4 +225,6 @@ async function list({ filter = '', q = '', page = 1 } = {}, driverQuery = {}) {
   };
 }
 
-module.exports = { clean, problems, isValid, onlineBlock, view, saveByDriver, saveByAdmin, checkWithAyna, list };
+const isActive = (settings) => cfg.permitRequired(settings);
+
+module.exports = { isActive, clean, problems, isValid, blockedReasons, blockedForOrder, onlineBlock, enforce, view, saveByDriver, saveByAdmin, checkWithAyna, list };

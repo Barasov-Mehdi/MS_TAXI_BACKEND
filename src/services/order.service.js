@@ -483,6 +483,9 @@ async function acceptOrder({ orderId, driver, user }) {
       if (await require('./intercity/intercity.service').isDriverBlockedByIntercity(freshDriver._id, now)) {
         throw new AppError('DRIVER_NOT_ELIGIBLE', 'INTERCITY_SOON', 409);
       }
+      // Sənədsiz sürücü (AYNA) yeni sifariş götürə bilməz; başladığı səfəri bitirir
+      // eslint-disable-next-line global-require
+      if ((await require('./ayna/permits').blockedForOrder([freshDriver], order.cityId, settings)).size) throw new AppError('DRIVER_NOT_VERIFIED', 'İcazə sənədləriniz tam deyil', 403);
 
       let queued = false;
       if (gate.requiresNearDestination) {

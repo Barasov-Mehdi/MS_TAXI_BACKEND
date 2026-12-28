@@ -3,6 +3,7 @@ const { AynaEvent, Driver, Order } = require('../../models');
 const live = require('../liveLocation.service');
 const cfg = require('./config');
 const format = require('./format');
+const regions = require('./regions');
 const { post } = require('./transport');
 
 const BATCH = 100;
@@ -18,9 +19,22 @@ const note = (e) => {
 
 const markSent = (rows) => AynaEvent.updateMany({ _id: { $in: rows.map((r) => r._id) } }, { $set: { state: 'SENT', sentAt: new Date(), error: null } });
 
-async function sendRows(kind, rows) {
+/** AYNA-ya boş kimlik getmir: nişan, vəsiqə və VÖEN hamısı dolu olmalıdır. */
+const complete = (x) => !!(x.vehicle.plate && x.driver.licenseNo && x.carrier.voen);
+const INCOMPLETE = 'INCOMPLETE';
+
+async function sendRows(kind, allRows) {
+  let rows = allRows;
   try {
-    await post(kind, { events: await format.build(rows) });
+    const built = await format.build(rows);
+    const missing = rows.filter((_, i) => !complete(built[i]));
+    if (missing.length) {
+      // Silinmir: paneldə görünür, sənəd doldurulub "Yenidən göndər" basılanda gedir
+      await AynaEvent.updateMany({ _id: { $in: missing.map((r) => r._id) } }, { $set: { state: 'FAILED', error: INCOMPLETE } });
+      rows = rows.filter((_, i) => complete(built[i]));
+      if (!rows.length) return true;
+    }
+    await post(kind, { events: built.filter(complete) });
     await markSent(rows);
     info.lastSentAt = new Date();
     return true;
@@ -64,7 +78,14 @@ async function flush(max = 50) {
 
 /** Onlayn avtomobillərin mövqeyi, sürəti və statusu (bənd 7, 8). */
 async function snapshot() {
-  const drivers = await Driver.find({ isOnline: true, connectionLostAt: null }).select('currentOrderId location locationMeta locationFixAt').lean();
+  const online = await Driver.find({ isOnline: true, connectionLostAt: null }).select('currentOrderId cityId location locationMeta locationFixAt').lean();
+  if (!online.length) return [];
+  // Yalnız tələbin tətbiq olunduğu bölgələr (sürücünün yeri / bölgəsi və ya apardığı sifariş)
+  const [byPlace, trips] = await Promise.all([
+    regions.driversInScope(online),
+    Order.find({ _id: { $in: online.map((d) => d.currentOrderId).filter(Boolean) } }).select('cityId pickup driverId').lean().then((l) => regions.ordersInScope(l)),
+  ]);
+  const drivers = online.filter((d) => byPlace.has(String(d._id)) || trips.has(String(d.currentOrderId)));
   if (!drivers.length) return [];
   const [who, pos, orders] = await Promise.all([
     format.identities(drivers.map((d) => d._id)),
@@ -94,7 +115,7 @@ async function snapshot() {
 }
 
 async function sendLocations() {
-  const rows = await snapshot();
+  const rows = (await snapshot()).filter(complete);
   for (let i = 0; i < rows.length; i += LOCATION_BATCH) await post('location', { at: new Date().toISOString(), vehicles: rows.slice(i, i + LOCATION_BATCH) });
   info.locationsAt = new Date();
   info.locations = rows.length;
@@ -124,4 +145,4 @@ function start({ isLeader }) {
 }
 const stop = () => timers.splice(0).forEach((f) => f());
 
-module.exports = { start, stop, flush, snapshot, sendLocations, info };
+module.exports = { INCOMPLETE, complete, start, stop, flush, snapshot, sendLocations, info };

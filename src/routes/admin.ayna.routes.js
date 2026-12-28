@@ -1,7 +1,7 @@
 /**
  * Admin paneli — AYNA və vergi (yalnız baş admin).
  *  GET  /admin/ayna/status
- *  PUT  /admin/ayna/settings            { requirePermit?, operator?: { name, address, voen, fin, permitNo } }
+ *  PUT  /admin/ayna/settings            { requirePermit?, regions?: { mode: ALL|LIST, cityIds }, operator?: { name, address, voen, fin, permitNo } }
  *  GET  /admin/ayna/permits?filter=missing|expiring|ok&q=&page=
  *  GET / PUT /admin/ayna/permits/:driverId      (cavabda fin yalnız "doldurulub" kimi)
  *  POST /admin/ayna/permits/:driverId/check     AYNA-da yoxla
@@ -17,9 +17,11 @@ const { ok, AppError } = require('../utils/errors');
 const { AuditLog, AynaEvent, DriverPermit, DriverWorkPeriod } = require('../models');
 const { getSettings, setSetting } = require('../services/settings.service');
 const cfg = require('../services/ayna/config');
+const regions = require('../services/ayna/regions');
 const capture = require('../services/ayna/capture');
 const permits = require('../services/ayna/permits');
 const tax = require('../services/ayna/taxReport');
+const { INCOMPLETE } = require('../services/ayna/sender');
 
 router.use(authenticate, requireRoles('ADMIN'), requireSuperAdmin);
 
@@ -33,9 +35,10 @@ const audit = (req, action, entityId, newValue) => {
 };
 
 router.get('/status', wrap(async (req, res) => {
-  const [pending, failed, oldest, lastSent, stream, st] = await Promise.all([
+  const [pending, failed, incomplete, oldest, lastSent, stream, st] = await Promise.all([
     AynaEvent.countDocuments({ state: 'PENDING' }),
     AynaEvent.countDocuments({ state: 'FAILED' }),
+    AynaEvent.countDocuments({ state: 'FAILED', error: INCOMPLETE }),
     AynaEvent.findOne({ state: 'PENDING' }).sort({ _id: 1 }).select('at error').lean(),
     AynaEvent.findOne({ state: 'SENT' }).sort({ sentAt: -1 }).select('sentAt').lean(),
     capture.readState(),
@@ -47,9 +50,11 @@ router.get('/status', wrap(async (req, res) => {
     pullEnabled: !!cfg.pullKey(),
     // Axın lider serverdədir: digər server də vəziyyəti bazadakı işarədən bilir
     captureOk: !!(stream && stream.at && Date.now() - new Date(stream.at).getTime() < 90_000),
-    pending, failed, oldestAt: oldest ? oldest.at : null, lastError: oldest ? oldest.error : null, lastSentAt: lastSent ? lastSent.sentAt : null,
-    requirePermit: !!st.aynaRequirePermit,
+    pending, failed, incomplete, oldestAt: oldest ? oldest.at : null, lastError: oldest ? oldest.error : null, lastSentAt: lastSent ? lastSent.sentAt : null,
+    requirePermit: cfg.permitRequired(st),
+    requireForced: cfg.mode() === 'live', // göndərmə açıqdır: söndürmək olmaz
     operator: st.aynaOperator || {},
+    regions: await regions.view(st),
   });
 }));
 
@@ -57,7 +62,16 @@ router.put('/settings', wrap(async (req, res) => {
   const b = req.body || {};
   if (b.requirePermit !== undefined) {
     if (typeof b.requirePermit !== 'boolean') throw new AppError('VALIDATION_ERROR', 'requirePermit: true / false', 400);
+    if (!b.requirePermit && cfg.mode() === 'live') throw new AppError('AYNA_LIVE', 'AYNA-ya göndərmə açıq olanda sənədsiz sürücü işləyə bilməz', 409);
     await setSetting('aynaRequirePermit', b.requirePermit);
+    if (b.requirePermit) permits.enforce().catch(() => {});
+  }
+  if (b.regions) {
+    const { mode, cityIds } = b.regions;
+    const ids = Array.isArray(cityIds) ? [...new Set(cityIds.map(String))] : null;
+    if (!['ALL', 'LIST'].includes(mode) || !ids || ids.length > 300 || !ids.every((x) => /^[0-9a-f]{24}$/i.test(x))) throw new AppError('VALIDATION_ERROR', 'regions: { mode, cityIds }', 400);
+    await setSetting('aynaRegions', { mode, cityIds: ids });
+    permits.enforce().catch(() => {});
   }
   if (b.operator) {
     const s = (k, n) => String(b.operator[k] || '').trim().slice(0, n);
@@ -65,7 +79,7 @@ router.put('/settings', wrap(async (req, res) => {
     if (op.voen && !/^\d{10}$/.test(op.voen)) throw new AppError('VALIDATION_ERROR', 'VÖEN 10 rəqəmdir', 400);
     await setSetting('aynaOperator', op);
   }
-  audit(req, 'AYNA_SETTINGS', null, { requirePermit: b.requirePermit, operator: !!b.operator });
+  audit(req, 'AYNA_SETTINGS', null, { requirePermit: b.requirePermit, operator: !!b.operator, regions: b.regions });
   ok(res, { saved: true });
 }));
 
@@ -78,6 +92,7 @@ router.get('/permits/:driverId', wrap(async (req, res) => {
 router.put('/permits/:driverId', wrap(async (req, res) => {
   const d = await loadDriverInScope(req, req.params.driverId);
   const permit = await permits.saveByAdmin(d._id, req.body || {}, req.user._id);
+  if (!permit.valid) await permits.enforce(d._id);
   audit(req, 'AYNA_PERMIT_EDIT', d._id, req.body);
   ok(res, { permit });
 }));

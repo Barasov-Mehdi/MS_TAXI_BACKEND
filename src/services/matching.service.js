@@ -441,6 +441,22 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
     }
   }
 
+  // AYNA tələbi olan bölgədə sənədsiz sürücüyə təklif getmir (qayda sönükdürsə sorğu yoxdur)
+  if (candidates.length) {
+    // eslint-disable-next-line global-require
+    const [permits, cities] = [require('./ayna/permits'), require('./city.service')];
+    if (permits.isActive(settings)) {
+      const city = await cities.cityForPoint(pickupLat, pickupLng);
+      const noPermit = await permits.blockedForOrder(candidates.map((c) => c.driver), city && city.id, settings);
+      for (let i = candidates.length - 1; i >= 0; i -= 1) {
+        if (noPermit.has(String(candidates[i].driver._id))) {
+          skipped.push({ driverId: String(candidates[i].driver._id), reason: 'NO_PERMIT' });
+          candidates.splice(i, 1);
+        }
+      }
+    }
+  }
+
   // Yük testi / kapasite ekranı üçün: namizəd niyə atlandı (sayğac, ucuz)
   if (!candidates.length) {
     if (!nearby.length) dstats.skip('NO_NEARBY');

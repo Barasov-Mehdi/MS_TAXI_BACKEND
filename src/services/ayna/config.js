@@ -32,8 +32,15 @@ const PATHS = {
   check: () => process.env.AYNA_PATH_CHECK || '/taxi/permits/check',
 };
 
+/**
+ * Yalnız sənədli (təsdiqlənmiş) sürücülər işləyir: ayar açıqdır VƏ YA AYNA-ya göndərmə açıqdır.
+ * Göndərmə açıq olanda həmişə məcburidir: sənədsiz sürücü işləsəydi AYNA-ya boş məlumat gedərdi.
+ */
+const permitRequired = (settings) => mode() === 'live' || !!(settings && settings.aynaRequirePermit);
+
 module.exports = {
   mode,
+  permitRequired,
   url,
   path: (kind) => PATHS[kind](),
   locationMs: () => Math.max(3, Number(process.env.AYNA_LOCATION_SEC) || 10) * 1000,
