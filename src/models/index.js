@@ -34,6 +34,7 @@ module.exports = {
   KnownPlace: require('./KnownPlace'),
   TrafficLight: require('./TrafficLight'),
   RoadAlert: require('./RoadAlert'),
+  Billboard: require('./Billboard'),
   SponsoredPlace: require('./SponsoredPlace'),
   SponsoredPlaceStat: require('./SponsoredPlaceStat'),
   StreetLine: require('./StreetLine'),

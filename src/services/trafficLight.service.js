@@ -84,7 +84,10 @@ function scheduleBroadcast() {
   broadcastTimer = setTimeout(() => {
     broadcastTimer = null;
     try {
-      require('../websocket/emitter').toDrivers(null, 'traffic_lights_changed', { at: new Date().toISOString() });
+      const emitter = require('../websocket/emitter');
+      const at = new Date().toISOString();
+      emitter.toDrivers(null, 'traffic_lights_changed', { at });
+      emitter.toCustomers('traffic_lights_changed', { at });
     } catch (_) {
       /* soket yoxdursa tətbiq növbəti yoxlamada yeniləyəcək */
     }
@@ -187,7 +190,32 @@ async function remove(id) {
   return { removed: true, hidden: doc.source === 'osm' };
 }
 
+/**
+ * İlk qalxış: bazada heç bir OSM svetoforu yoxdursa (yeni baza) siyahı src/data/traffic-lights.json-dan yazılır.
+ * Sonrakı yeniləmə əvvəlki kimi: scripts/import-traffic-lights.js. Bir neçə server eyni anda başlasa təkrar yaranmır.
+ */
+async function seedIfEmpty() {
+  if (await TrafficLight.exists({ source: 'osm' })) return { skipped: true };
+  await TrafficLight.createIndexes();
+  const ops = require('../data/traffic-lights.json').map(([lng, lat, osmId]) => ({
+    updateOne: {
+      filter: { osmId },
+      update: { $setOnInsert: { location: { type: 'Point', coordinates: [lng, lat] }, source: 'osm', osmId, active: true, edited: false, note: '' } },
+      upsert: true,
+    },
+  }));
+  let inserted = 0;
+  try {
+    inserted = (await TrafficLight.bulkWrite(ops, { ordered: false })).upsertedCount || 0;
+  } catch (e) {
+    if (!e || e.code !== 11000) throw e;
+  }
+  cache = null;
+  return { inserted };
+}
+
 module.exports = {
+  seedIfEmpty,
   validPoint, getPayload, sendPayload, invalidate, changed, scheduleBroadcast, listBox, stats, create, update, remove,
   BOUNDS, CACHE_MS, BROADCAST_DELAY_MS,
   _resetForTests: () => {

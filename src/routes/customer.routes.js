@@ -779,6 +779,23 @@ router.delete('/fcm-token', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Xəritə nişanları (müştəri): svetoforlar, piyada keçidləri / radarlar, reklam lövhələri. ETag / 304 — sürücü ilə eyni keş.
+router.get('/traffic-lights', async (req, res, next) => {
+  try {
+    await require('../services/trafficLight.service').sendPayload(req, res);
+  } catch (e) { next(e); }
+});
+router.get('/road-alerts', async (req, res, next) => {
+  try {
+    await require('../services/roadAlert.service').sendPayload(req, res);
+  } catch (e) { next(e); }
+});
+router.get('/billboards', async (req, res, next) => {
+  try {
+    await require('../services/billboard.service').sendPayload(req, res, 'customer');
+  } catch (e) { next(e); }
+});
+
 // Müştəri üçün ofis (dəstək) məlumatı: mövqeyə ən yaxın şəhərin ofisi + bütün ofislər
 router.get('/office', async (req, res, next) => {
   try {

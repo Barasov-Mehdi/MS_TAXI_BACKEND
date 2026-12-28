@@ -93,6 +93,7 @@ app.use('/geo', require('./routes/geo.routes'));
 app.use('/admin/known-places', require('./routes/admin.places.routes'));
 app.use('/admin/traffic-lights', require('./routes/admin.trafficLights.routes'));
 app.use('/admin/road-alerts', require('./routes/admin.roadAlerts.routes'));
+app.use('/admin/billboards', require('./routes/admin.billboards.routes'));
 app.use('/admin', require('./routes/admin.routes'));
 
 app.use(notFoundHandler);
@@ -116,6 +117,10 @@ async function start() {
   await seedDefaults();
   // Sessiya 180 gün: köhnə 32 günlük silinmə indeksi uzadılır (xəta serverin qalxmasına mane olmasın)
   require('./models').RefreshToken.retuneTtl().catch((e) => console.error('[auth] sessiya indeksi yenilənmədi', e && e.message));
+  // Yeni bazada svetoforlar: OSM siyahısı (mövcud bazaya toxunmur)
+  require('./services/trafficLight.service').seedIfEmpty()
+    .then((r) => r.inserted && console.log(`[svetofor] ${r.inserted} nöqtə əlavə olundu`))
+    .catch((e) => console.error('[svetofor] siyahı yazılmadı', e && e.message));
   // Radarlar və piyada keçidləri: OSM siyahısı bazaya bir dəfə yazılır (arxa planda)
   require('./services/roadAlert.service').seedOnce()
     .then((r) => r.inserted && console.log(`[radar] ${r.inserted} nöqtə əlavə olundu`))

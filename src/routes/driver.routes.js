@@ -1031,6 +1031,13 @@ router.get('/traffic-lights', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Reklam lövhələri (bilbord): sürücüdə yalnız şəkil, kart açılmır
+router.get('/billboards', async (req, res, next) => {
+  try {
+    await require('../services/billboard.service').sendPayload(req, res, 'driver');
+  } catch (e) { next(e); }
+});
+
 // Baras ofisləri: bütün bölgələrin telefonu, ünvanı, iş saatı (admin panel → Şəhərlər və ofislər)
 router.get('/offices', async (req, res, next) => {
   try {

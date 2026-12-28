@@ -69,7 +69,10 @@ function changed() {
   broadcastTimer = setTimeout(() => {
     broadcastTimer = null;
     try {
-      require('../websocket/emitter').toDrivers(null, 'road_alerts_changed', { at: new Date().toISOString() });
+      const emitter = require('../websocket/emitter');
+      const at = new Date().toISOString();
+      emitter.toDrivers(null, 'road_alerts_changed', { at });
+      emitter.toCustomers('road_alerts_changed', { at });
     } catch (_) { /* soket yoxdursa tətbiq növbəti yoxlamada yeniləyəcək */ }
   }, BROADCAST_DELAY_MS);
   if (broadcastTimer.unref) broadcastTimer.unref();

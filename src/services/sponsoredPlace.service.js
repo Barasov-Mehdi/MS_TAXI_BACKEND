@@ -281,16 +281,22 @@ function scheduleFlush() {
   if (flushTimer.unref) flushTimer.unref();
 }
 
+/** Statistikası ortaq olan digər reklam növləri (bilbord): aktiv id-lərin mənbəyi. */
+const idSources = [];
+const addIdSource = (fn) => idSources.push(fn);
+
 /** Tətbiqdən gələn hadisələr: [{id, t}] (t: v | t | n). Naməlum / aktiv olmayan id-lər atılır. */
 async function recordEvents(events, now = Date.now()) {
   if (!Array.isArray(events) || !events.length) return { accepted: 0 };
-  const { ids } = await getPayload();
+  const sets = [(await getPayload()).ids];
+  for (const fn of idSources) sets.push(await fn().catch(() => new Set()));
+  const known = (id) => sets.some((s) => s.has(id));
   const day = dayOf(now);
   let accepted = 0;
   for (const e of events.slice(0, MAX_EVENTS)) {
     const id = e && String(e.id || '');
     const f = e && FIELD[e.t];
-    if (!f || !ids.has(id)) continue;
+    if (!f || !known(id)) continue;
     const k = `${id}|${day}`;
     const row = pending.get(k) || { views: 0, taps: 0, navs: 0 };
     row[f] += 1;
@@ -454,7 +460,7 @@ async function remove(id) {
 module.exports = {
   Invalid, clean, validPoint, dayOf, toApp,
   getPayload, sendPayload, invalidate, changed,
-  recordEvents, flush, totals, daily,
+  recordEvents, addIdSource, flush, totals, daily,
   list, create, update, remove,
   CACHE_MS, MAX_EVENTS, BROADCAST_DELAY_MS,
   _resetForTests: () => {
