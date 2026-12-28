@@ -37,6 +37,12 @@ async function sendOtpSms(phone, code, purpose = 'login') {
       signal: AbortSignal.timeout(config.sms.timeoutMs),
     });
   } catch (e) {
+    // Vaxt bitdi: sorğu operatora çatmış ola bilər və SMS çox vaxt gəlir. Kod ləğv edilmir (əvvəl ləğv olunurdu və gələn
+    // kod "səhvdir" deyirdi); SMS gəlməsə istifadəçi "yenidən göndər" basır.
+    if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      console.warn('[sms] 1sms.az vaxtında cavab vermədi — SMS göndərilmiş ola bilər');
+      return { uncertain: true };
+    }
     console.error('[sms] şəbəkə xətası:', e.message);
     throw new AppError('SMS_SEND_FAILED', 'SMS göndərilmədi, bir az sonra yenidən cəhd edin', 502);
   }

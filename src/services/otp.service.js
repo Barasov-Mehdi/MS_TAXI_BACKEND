@@ -48,6 +48,8 @@ async function requestOtp(phone, purpose = 'login') {
     expiresAt: new Date(now.getTime() + config.otp.ttlSec * 1000),
     attempts: 0,
     lastSentAt: now,
+    prevCodeHash: null,
+    prevExpiresAt: null,
   };
 
   const existing = await OtpCode.findOne({ phone: key });
@@ -81,6 +83,12 @@ async function requestOtp(phone, purpose = 'login') {
         { retryAfterMin: waitMin }
       );
     }
+
+    // Əvvəlki kod hələ keçərlidirsə yadda qalır: "yenidən göndər" basılandan sonra gecikən İLK SMS çata bilər və
+    // istifadəçi onun kodunu yazır — əvvəl "kod səhvdir" deyilirdi. Cəhd limiti dolubsa köhnə kod daşınmır.
+    const keep = existing.codeHash && existing.expiresAt > now && existing.attempts < config.otp.maxAttempts;
+    fields.prevCodeHash = keep ? existing.codeHash : null;
+    fields.prevExpiresAt = keep ? existing.expiresAt : null;
 
     const update = windowExpired
       ? {
@@ -122,7 +130,11 @@ async function verifyOtp(phone, code, purpose = 'login') {
   const key = keyFor(phone, purpose);
   const invalid = () => new AppError('INVALID_CODE', 'Kod səhvdir və ya vaxtı bitib', 400);
   const doc = await OtpCode.findOne({ phone: key });
-  if (!doc || !doc.codeHash || doc.expiresAt < new Date()) throw invalid();
+  const now = new Date();
+  const live = [];
+  if (doc && doc.codeHash && doc.expiresAt > now) live.push(doc.codeHash);
+  if (doc && doc.prevCodeHash && doc.prevExpiresAt > now) live.push(doc.prevCodeHash);
+  if (!live.length) throw invalid();
 
   // Cəhd sayğacı atomik artırılır: paralel sorğularla brute-force mümkün deyil.
   const counted = await OtpCode.findOneAndUpdate(
@@ -134,11 +146,12 @@ async function verifyOtp(phone, code, purpose = 'login') {
     throw new AppError('OTP_LOCKED', 'Çox sayda səhv cəhd. Yeni kod istəyin', 429);
   }
 
-  if (!safeEqualHex(hashCode(phone, String(code), purpose), doc.codeHash)) throw invalid();
+  const given = hashCode(phone, String(code), purpose);
+  if (!live.some((h) => safeEqualHex(given, h))) throw invalid();
 
   const consumed = await OtpCode.findOneAndUpdate(
-    { _id: doc._id, codeHash: doc.codeHash },
-    { $set: { codeHash: null } }
+    { _id: doc._id, codeHash: doc.codeHash, prevCodeHash: doc.prevCodeHash || null },
+    { $set: { codeHash: null, prevCodeHash: null } }
   );
   if (!consumed) throw invalid();
 }
