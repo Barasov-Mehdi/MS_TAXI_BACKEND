@@ -785,7 +785,7 @@ router.get('/office', async (req, res, next) => {
     const all = await cityService.listActive();
     const near = await cityService.cityForPoint(req.query.lat, req.query.lng);
     const nearest = near ? all.find((c) => String(c._id) === String(near.id)) || null : null;
-    ok(res, { nearest, cities: all.filter((c) => c.officePhone) });
+    ok(res, { nearest, cities: all.filter((c) => c.officePhone || c.officeAddress) });
   } catch (e) { next(e); }
 });
 

@@ -103,6 +103,15 @@ async function listActive() {
   return cities.map(publicCity);
 }
 
+/** Ofisi olan bütün bölgələr (telefon və ya ünvan yazılıb). Prosesdə 60 san keş: hər ekran açılışında Mongo-ya getməsin. */
+let officeCache = { at: 0, list: [] };
+async function listOffices() {
+  if (Date.now() - officeCache.at < 60 * 1000) return officeCache.list;
+  const list = (await listActive()).filter((c) => c.officePhone || c.officeAddress);
+  officeCache = { at: Date.now(), list };
+  return list;
+}
+
 const isId = (v) => typeof v === 'string' ? mongoose.isValidObjectId(v) : !!v && mongoose.isValidObjectId(String(v));
 
 /** Seçilən şəhər mövcud və aktiv olmalıdır. */
@@ -127,6 +136,7 @@ async function centers() {
   return list;
 }
 function invalidateCenters() {
+  officeCache.at = 0;
   cache.at = 0;
 }
 
@@ -153,4 +163,4 @@ module.exports = {
   cityForPoint,
   invalidateCenters,
   distKm,
-  CENTERS, seedCities, publicCity, listActive, requireActiveCity, getCity, DEFAULT_CITIES };
+  CENTERS, seedCities, publicCity, listActive, listOffices, requireActiveCity, getCity, DEFAULT_CITIES };

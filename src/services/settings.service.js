@@ -143,6 +143,15 @@ const DEFAULTS = {
   // ---- Xəritə mənbəyi (services/map.service.js): PUT /admin/map ----
   // 'mapbox' → tətbiqlər Mapbox xəritəsi; 'maplibre' → öz serverimiz (baras-osrm, MAP_SERVER_URL). Pulsuz.
   mapProvider: 'mapbox',
+
+  // ---- Baras-ın öz ünvanları (services/links.service.js): tətbiqlərdə "Bizi izləyin". Boşdursa görünmür. https:// ilə ----
+  linkWebsite: '',
+  linkInstagram: '',
+  linkFacebook: '',
+  linkTiktok: '',
+  linkYoutube: '',
+  linkTelegram: '',
+  linkWhatsapp: '',
 };
 
 let cache = null;
@@ -223,6 +232,10 @@ function settingError(key, value, all = {}) {
     if (PERCENT_KEYS.has(key) && !fixed && value > 100) return `${key}: 0–100 arasında olmalıdır`;
   } else if (typeof def === 'boolean') {
     if (typeof value !== 'boolean') return `${key}: true / false olmalıdır`;
+  } else if (key.startsWith('link')) {
+    if (typeof value !== 'string' || value.length > 300 || (value.trim() && !/^https:\/\/[^\s]+\.[^\s]+$/i.test(value.trim()))) {
+      return `${key}: https:// ilə başlayan tam link yazın (və ya boş saxlayın)`;
+    }
   } else if (key === 'tripCommissionType' && !['PERCENTAGE', 'FIXED'].includes(value)) {
     return `${key}: PERCENTAGE və ya FIXED olmalıdır`;
   }

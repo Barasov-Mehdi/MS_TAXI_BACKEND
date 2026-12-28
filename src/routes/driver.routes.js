@@ -1031,6 +1031,20 @@ router.get('/traffic-lights', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+// Baras ofisləri: bütün bölgələrin telefonu, ünvanı, iş saatı (admin panel → Şəhərlər və ofislər)
+router.get('/offices', async (req, res, next) => {
+  try {
+    ok(res, { offices: await require('../services/city.service').listOffices() });
+  } catch (e) { next(e); }
+});
+
+// Radarlar və piyada keçidləri: svetoforlarla eyni prinsip (ETag / 304). Yaxınlaşma telefonda hesablanır.
+router.get('/road-alerts', async (req, res, next) => {
+  try {
+    await require('../services/roadAlert.service').sendPayload(req, res);
+  } catch (e) { next(e); }
+});
+
 // Sponsorlu məkanların lövhələri (sürücü xəritəsi): müştərilərlə eyni keşlənmiş siyahı, ETag / 304. Göstərilmə sayılmır.
 router.get('/sponsored-places', async (req, res, next) => {
   try {

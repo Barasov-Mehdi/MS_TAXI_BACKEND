@@ -906,6 +906,7 @@ const cityBody = {
 router.post('/cities', requireSuperAdmin, validated(Joi.object({ ...cityBody, name: cityBody.name.required() })), async (req, res, next) => {
   try {
     const city = await City.create(req.body);
+    cityService.invalidateCenters();
     await audit(req, 'CITY_CREATE', 'City', city._id, null, city.toObject());
     ok(res, { city }, {}, 201);
   } catch (e) {

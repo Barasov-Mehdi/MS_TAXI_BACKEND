@@ -77,7 +77,7 @@ router.get('/version', async (req, res, next) => {
 
 /**
  * Sistemin vəziyyəti (giriş tələb etmir): tətbiq açılanda və texniki işlər pəncərəsində "Yenidən yoxla" ilə.
- *   GET /app/status → { maintenance: { enabled, message, until }, map: { provider, styles } }
+ *   GET /app/status → { maintenance: { enabled, message, until }, map: { provider, styles }, links: [{ id, url }] }
  *   map.provider: 'mapbox' | 'maplibre'; maplibre olanda styles = { day, night } stil ünvanları.
  */
 router.get('/status', async (req, res, next) => {
@@ -85,7 +85,8 @@ router.get('/status', async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     // Xəritə ayarı oxunmasa belə status qaytarılır (texniki işlər pəncərəsi xəritədən asılı olmasın)
     const map = await mapService.getStatus().catch(() => ({ provider: 'mapbox', styles: null }));
-    ok(res, { maintenance: await maintenance.getStatus(), map, serverTime: new Date().toISOString() });
+    const links = await require('../services/links.service').publicLinks().catch(() => []);
+    ok(res, { maintenance: await maintenance.getStatus(), map, links, serverTime: new Date().toISOString() });
   } catch (e) { next(e); }
 });
 
