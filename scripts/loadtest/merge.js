@@ -65,7 +65,9 @@ const healthP95 = (latency['GET /health (event loop)'] || {}).p95 || 0;
 
 // Qərar meyarları (sınaqlarda müşahidə olunan sağlam vəziyyətə görə; sonda tamamlanmamış səfərlər üçün ehtiyat)
 const reasons = [];
-if (created < rate * (cfg.DURATION || 60) * 0.8) reasons.push(`sifariş az yaradıldı (${created})`);
+const planCfg = cfg.RATE_PLAN && cfg.RATE_PLAN.length ? cfg.RATE_PLAN : null;
+const expected = planCfg ? gens.reduce((a, g) => a + g.config.RATE_PLAN.reduce((x, p) => x + p.rate * p.sec, 0), 0) : rate * (cfg.DURATION || 60);
+if (created < expected * 0.8) reasons.push(`sifariş az yaradıldı (${created})`);
 if (completion < 0.9) reasons.push(`tamamlanma ${Math.round(completion * 100)}% (< 90%)`);
 if (createFail > Math.max(2, created * 0.02)) reasons.push(`sifariş yaratma xətası ${createFail}`);
 if (orderP95 > 2000) reasons.push(`sifariş yaratma p95 ${orderP95} ms (> 2000)`);
@@ -73,6 +75,50 @@ if (healthP95 > 1000) reasons.push(`server cavab gecikməsi p95 ${healthP95} ms 
 if (sockErr > (drivers + customers) * 0.05) reasons.push(`soket xətası ${sockErr} (> 5%)`);
 if (cap && cap.peakConnections != null && cap.peakConnections < (drivers + customers) * 0.9) {
   reasons.push(`serverə qoşulan ${cap.peakConnections} / ${drivers + customers} (< 90%)`);
+}
+/**
+ * Pilləli test: hər pillə ayrıca. Səfər uzun olduğundan (məs. 20 dəq) pillənin sifarişləri L saniyə sonra bitir —
+ * tamamlanma həmin gecikmə ilə sayılır. Gecikmə (p95) və CPU pillənin SON 1/3-ündə ölçülür (yük artıq oturub).
+ */
+const stages = [];
+if (planCfg) {
+  const B = gens[0].bucketS || 10;
+  const L = Math.round((Number(cfg.TRIP_S) + Number(cfg.PICKUP_S) + 5) / B);
+  const agg = (from, to) => {
+    const o = { c: 0, f: 0, x: 0, d: 0, e: 0, q: 0, h: {} };
+    gens.forEach((g) => { for (let i = from; i < to; i += 1) { const b = (g.buckets || {})[i]; if (b) { ['c', 'f', 'x', 'd', 'e', 'q'].forEach((k) => { o[k] += b[k]; }); Object.entries(b.h).forEach(([k, h]) => { const t = o.h[k] || (o.h[k] = {}); Object.entries(h).forEach(([j, n]) => { t[j] = (t[j] || 0) + n; }); }); } } });
+    return o;
+  };
+  const p95 = (h) => { if (!h) return null; const ks = Object.keys(h).map(Number).sort((a, b) => a - b); const n = ks.reduce((a, k) => a + h[k], 0); let c = 0; for (const k of ks) { c += h[k]; if (c > 0.95 * n) return Math.round(1.05 ** (k + 1) - 1); } return null; };
+  const T0 = Math.min(...gens.map((g) => g.t0));
+  let at = 0;
+  planCfg.forEach((p, i) => {
+    const a = Math.round(at / B); const b = Math.round((at + p.sec) / B); at += p.sec;
+    const all = agg(a, b); const end = agg(b - Math.max(1, Math.round((b - a) / 3)), b); const done = agg(a + L, b + L);
+    const cs = ((cap && cap.timeline) || []).filter((s) => !s.error && s.t >= T0 + (b - (b - a) / 3) * B * 1000 && s.t < T0 + b * B * 1000);
+    const total = Math.round(gens.reduce((x, g) => x + g.config.RATE_PLAN[i].rate, 0) * 100) / 100;
+    const s = {
+      n: i + 1, rate: total, sec: p.sec, created: all.c, createFail: all.f, cancelled: all.x,
+      failPct: all.c + all.f ? Math.round((1000 * all.f) / (all.c + all.f)) / 10 : null,
+      completionPct: all.c - all.x > 0 ? Math.min(100, Math.round((1000 * done.d) / (all.c - all.x)) / 10) : null,
+      srvErrPct: all.q ? Math.round((10000 * all.e) / all.q) / 100 : null,
+      orderP95: p95(end.h.order), acceptP95: p95(end.h.accept), healthP95: p95(end.h.health), locP95: p95(end.h.loc),
+      cpuAvg: cs.length ? Math.round(cs.reduce((x, y) => x + (y.avgCpuPct || 0), 0) / cs.length) : null,
+      cpuMax: cs.length ? Math.round(Math.max(...cs.map((y) => y.maxCpuPct || 0))) : null,
+      sockets: cs.length ? Math.max(...cs.map((y) => y.total || 0)) : null, mongo: cs.length ? Math.max(...cs.map((y) => y.mongoConn || 0)) : null,
+      why: [],
+    };
+    if (s.created < total * p.sec * 0.95) s.why.push(`sifariş az (${s.created})`);
+    if (s.failPct > 0.5) s.why.push(`yaratma xətası ${s.failPct}%`);
+    if (s.completionPct < 95) s.why.push(`tamamlanma ${s.completionPct}%`);
+    if (s.orderP95 == null || s.orderP95 > 1000) s.why.push(`sifariş p95 ${s.orderP95} ms`);
+    if (s.healthP95 == null || s.healthP95 > 500) s.why.push(`server p95 ${s.healthP95} ms`);
+    if (s.srvErrPct > 0.5) s.why.push(`server xətası ${s.srvErrPct}%`);
+    s.pass = !s.why.length;
+    stages.push(s);
+  });
+  const bad = stages.find((s) => !s.pass);
+  if (bad) reasons.push(`pillə ${bad.n} (${bad.rate}/san) keçmədi: ${bad.why.join(', ')}`);
 }
 // Server sağlamdırsa (CPU < 70%, event loop p95 < 200 ms), amma klient tərəfi pisdirsə: problem GENERATORDADIR
 // (yük yaradan kompüter yetişmir — server və generator eyni kompüterdədirsə tez-tez olur). Belə nəticə serverə aid deyil.
@@ -91,7 +137,7 @@ if (verdict === 'FAIL' && serverHealthy) {
 }
 
 const out = {
-  label, verdict, reasons,
+  label, verdict, reasons, stages,
   load: { drivers, customers, concurrent: drivers + customers, ordersPerSec: rate, durationSec: cfg.DURATION, client: cfg.CLIENT, generators: gens.length },
   orders: { created, completed, cancelled, createFail, completionPct: Math.round(completion * 1000) / 10 },
   sockets: { errors: sockErr, disconnects: counters.disconnects || 0 },
@@ -105,6 +151,14 @@ const L = (k) => latency[k] ? `${latency[k].p50} / ${latency[k].p95} / ${latency
 console.log(`\n===== ${label}: ${verdict} =====`);
 console.log(`Yük: ${drivers} sürücü + ${customers} sərnişin = ${drivers + customers} eyni vaxtlı, ${rate}/san sifariş, ${cfg.DURATION}s, ${gens.length} generator`);
 console.log(`Sifariş: yaradıldı ${created}, tamamlandı ${completed} (${out.orders.completionPct}%), ləğv ${cancelled}, yaratma xətası ${createFail}`);
+if (stages.length) {
+  const M = (r, k) => (Math.round((r * 86400 * 30) / k / 1e5) / 10).toFixed(1);
+  console.log('--- PILLELER (KADEMELER) ---');
+  stages.forEach((s) => console.log(`KADEME ${s.n} | ${s.rate}/s | ${s.pass ? 'GECTI' : 'KALDI'} | siparis ${s.created} | olusturulamayan ${s.failPct}% | tamamlanan ${s.completionPct}% | siparis p95 ${s.orderP95} ms | sunucu hatasi ${s.srvErrPct}% | CPU ${s.cpuAvg}/${s.cpuMax}% | soket ${s.sockets} | Mongo ${s.mongo}${s.why.length ? ` | sebep: ${s.why.join(', ')}` : ''}`));
+  let best = null; for (const s of stages) { if (!s.pass) break; best = s; }
+  console.log(best ? `KADEME-SONUC: kanitlanan en yuksek hiz ${best.rate} siparis/s | ayda ${M(best.rate, 3)} - ${M(best.rate, 2.5)} milyon (yogun saat ortalamanin 3 - 2.5 kati ise)${best.n === stages.length ? ' | tum kademeler gecti: gercek sinir daha yuksek olabilir' : ` | sinir ${best.rate} ile ${stages[best.n].rate} siparis/s arasinda`}` : 'KADEME-SONUC: ilk kademe bile gecmedi');
+}
+console.log(`Səfər müddəti ${cfg.TRIP_S} san, eyni anda davam edən səfər: maks ${counters.tripsMax == null ? '?' : counters.tripsMax}, müştərinin sürücünü canlı gördüyü sifariş: ${counters.custSawDriverLocation || 0}`);
 console.log(`Gecikmə p50/p95/p99 (ms): sifariş yarat ${L('POST /customers/orders')} | qəbul ${L('POST /drivers/orders/:id/accept')} | konum ${L('ws location ack')} | server ${L('GET /health (event loop)')}`);
 console.log(`Soket xətası: ${sockErr}, qopma: ${counters.disconnects || 0}, bütün xətalar: ${totalErrors}`);
 console.log(`Sürücülər: onlayn oldu ${counters.wentOnline || 0} / ${drivers}, onlayn xətası ${counters.onlineFail || 0}, server tərəfindən offline edildi ${counters.sweptOffline || 0}`);

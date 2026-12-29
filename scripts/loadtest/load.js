@@ -39,6 +39,9 @@ const DURATION = Number(process.env.DURATION || 120);
 const TRIP_S = Number(process.env.TRIP_S || 20);
 const PICKUP_S = Number(process.env.PICKUP_S || 3);
 const RAMP_S = Number(process.env.RAMP_S || 20);
+// Pilləli yük: "10:1800,20:1800" = 1800 san 10/s, sonra 1800 san 20/s (bu generatorun payı). Boşdursa sabit ORDER_RATE.
+const RATE_PLAN = String(process.env.RATE_PLAN || '').split(',').filter(Boolean).map((x) => { const [r, s] = x.split(':').map(Number); return { rate: r, sec: s }; });
+const rateAt = (sec) => { let a = 0; for (const p of RATE_PLAN) { a += p.sec; if (sec < a) return p.rate; } return RATE_PLAN[RATE_PLAN.length - 1].rate; };
 const LABEL = process.env.LABEL || 'run';
 const SYNC_MODE = process.env.SYNC_MODE || 'new';
 // CLIENT=v1: köhnə tətbiq davranışı (sürücü: təklif 15 s, profil 60 s, soket qopanda 5 s-dən bir; müştəri: 8 s-dən bir
@@ -78,11 +81,21 @@ const counters = {
   custSawDriverLocation: 0, custSawStatus: 0, quotes: 0, quoteFail: 0, ordersCreated: 0, offers: 0, accepted: 0,
   rejected: 0, ignored: 0, wentOnline: 0, onlineFail: 0, sweptOffline: 0, cancelledByCustomer: 0, completed: 0, orderCreateFail: 0, noCustomer: 0, sockErr: 0, disconnects: 0,
 };
+let tripsNow = 0; // hazırda davam edən səfər (qəbul → bitir)
+let tripsMax = 0;
 let window = { reqs: 0, errors: 0, completed: 0, created: 0 };
 // Birləşdirilə bilən histoqram (addım 5%): bütün generatorların HƏQİQİ ümumi p95-i hesablana bilsin
 const hist = {};
 const slowAt = {}; // 5 san-dən uzun sorğular: vaxt (10 san-lik pəncərə) -> say
+// 10 san-lik pəncərələr: hər pillə ayrıca qiymətləndirilə bilsin (merge.js)
+const BUCKET_S = 10;
+let measureT0 = 0;
+const buckets = {};
+const SHORT = { 'POST /customers/orders': 'order', 'POST /drivers/orders/:id/accept': 'accept', 'GET /health (event loop)': 'health', 'ws location ack': 'loc' };
+const bucket = () => { const b = measureT0 ? Math.floor((Date.now() - measureT0) / (BUCKET_S * 1000)) : -1; return buckets[b] || (buckets[b] = { c: 0, f: 0, x: 0, d: 0, e: 0, q: 0, h: {} }); };
 const rec = (name, ms) => {
+  const bk = bucket(); bk.q += 1;
+  if (SHORT[name]) { const g = bk.h[SHORT[name]] || (bk.h[SHORT[name]] = {}); const i = Math.floor(Math.log(Math.max(0, ms) + 1) / Math.log(1.05)); g[i] = (g[i] || 0) + 1; }
   const hb = Math.floor(Math.log(Math.max(0, ms) + 1) / Math.log(1.05));
   const hh = hist[name] || (hist[name] = {});
   hh[hb] = (hh[hb] || 0) + 1;
@@ -93,7 +106,7 @@ const rec = (name, ms) => {
   else { const j = Math.floor(Math.random() * m.n); if (j < RESERVOIR) m.arr[j] = ms; }
   window.reqs += 1;
 };
-const err = (name, code) => { const k = `${name}:${code}`; errs[k] = (errs[k] || 0) + 1; window.errors += 1; };
+const err = (name, code) => { const k = `${name}:${code}`; errs[k] = (errs[k] || 0) + 1; window.errors += 1; if (/^(5\d\d|TIMEOUT|NETWORK|SERVER_BUSY|Unexpected server response)/.test(String(code))) bucket().e += 1; };
 const orderCreatedAt = new Map();
 const offerSeenAt = new Map();
 
@@ -239,11 +252,13 @@ class SimDriver {
       return;
     }
     this.busy = true;
+    let onTrip = false;
     try {
       await sleep(1000 + Math.random() * 1500);
       const a = await api('POST /drivers/orders/:id/accept', 'POST', `/drivers/orders/${id}/accept`, this.token, {}, this.base);
       if (!a.ok) return;
       counters.accepted++;
+      onTrip = true; tripsNow += 1; tripsMax = Math.max(tripsMax, tripsNow);
       if (c0) rec('sifariş → qəbul', performance.now() - c0);
       await sleep(PICKUP_S * 1000);
       const ar = await api('POST /drivers/orders/:id/arrive', 'POST', `/drivers/orders/${id}/arrive`, this.token, {}, this.base);
@@ -253,10 +268,11 @@ class SimDriver {
       if (!st.ok) return;
       await sleep(TRIP_S * 1000);
       const c = await api('POST /drivers/orders/:id/complete', 'POST', `/drivers/orders/${id}/complete`, this.token, {}, this.base);
-      if (c.ok) { counters.completed++; window.completed++; if (c0) rec('sifariş → tamamlandı (s)', (performance.now() - c0) / 1000); }
+      if (c.ok) { counters.completed++; window.completed++; bucket().d += 1; if (c0) rec('sifariş → tamamlandı (s)', (performance.now() - c0) / 1000); }
     } finally {
       orderCreatedAt.delete(id);
       this.busy = false;
+      if (onTrip) tripsNow -= 1;
     }
   }
 }
@@ -298,7 +314,7 @@ async function createOrder() {
   const t = performance.now();
   const r = await api('POST /customers/orders', 'POST', '/customers/orders', c.token, { ...trip, vehicleType: 'basic', paymentMethod: 'CASH' }, c.base);
   if (r.ok && r.json.data && r.json.data.order) {
-    counters.ordersCreated++; window.created++;
+    counters.ordersCreated++; window.created++; bucket().c += 1;
     const id = String(r.json.data.order.id || r.json.data.order._id);
     orderCreatedAt.set(id, t);
     if (offerSeenAt.has(id)) { rec('sifariş → sürücüyə təklif', offerSeenAt.get(id) - t); offerSeenAt.delete(id); }
@@ -306,9 +322,9 @@ async function createOrder() {
     if (Math.random() * 100 < CANCEL_PCT) {
       await sleep(5000 + Math.random() * 15000);
       const cx = await api('POST /customers/orders/:id/cancel', 'POST', `/customers/orders/${id}/cancel`, c.token, { reason: 'loadtest' }, c.base);
-      if (cx.ok) counters.cancelledByCustomer++;
+      if (cx.ok) { counters.cancelledByCustomer++; bucket().x += 1; }
     }
-  } else counters.orderCreateFail++;
+  } else { counters.orderCreateFail++; bucket().f += 1; }
   setTimeout(() => freeCustomers.push(c), (TRIP_S + PICKUP_S + 240) * 1000);
 }
 
@@ -375,6 +391,7 @@ function pct(a, p) { if (!a.length) return null; const s = [...a].sort((x, y) =>
   for (const k of Object.keys(slowAt)) delete slowAt[k];
   freezeMaxMs = 0; freezeTotalMs = 0;
   const t0 = Date.now();
+  measureT0 = t0;
   // Zaman xətti: uzun testdə sabitlik (gecikmə / xəta / tamamlanma trendləri, yük generatorunun yaddaşı)
   const tl = setInterval(async () => {
     const row = { t: Math.round((Date.now() - t0) / 1000), rps: +(window.reqs / TIMELINE_S).toFixed(1), errPerSec: +(window.errors / TIMELINE_S).toFixed(2), created: window.created, completed: window.completed, connectedDrivers: drivers.filter((d) => d.s && d.s.connected).length, genHeapMB: Math.round(process.memoryUsage().heapUsed / 1e6), genRssMB: Math.round(process.memoryUsage().rss / 1e6), genFreezeMaxMs: freezeMaxMs, genCpuPct: genCpu() };
@@ -385,11 +402,11 @@ function pct(a, p) { if (!a.length) return null; const s = [...a].sort((x, y) =>
     fs.appendFileSync(timelineFile, `${JSON.stringify(row)}\n`);
     console.error(`[${LABEL}] ${JSON.stringify(row)}`);
   }, TIMELINE_S * 1000);
-  const interval = ORDER_RATE > 0 ? 1000 / ORDER_RATE : 0;
   let next = Date.now();
   while (Date.now() - t0 < DURATION * 1000) {
     if (ORDER_RATE > 0) createOrder();
-    next += interval || 1000;
+    const rateNow = RATE_PLAN.length ? rateAt((Date.now() - t0) / 1000) : ORDER_RATE;
+    next += rateNow > 0 ? 1000 / rateNow : 1000;
     await sleep(Math.max(0, next - Date.now()));
   }
   await sleep((TRIP_S + PICKUP_S + 15) * 1000);
@@ -403,9 +420,11 @@ function pct(a, p) { if (!a.length) return null; const s = [...a].sort((x, y) =>
     summary[k] = { n: m.n, p50: Math.round(pct(a, 50)), p95: Math.round(pct(a, 95)), p99: Math.round(pct(a, 99)), max: Math.round(a.reduce((x, y) => (y > x ? y : x), 0)) };
   }
   const expectedToComplete = counters.ordersCreated - counters.cancelledByCustomer;
+  counters.tripsMax = tripsMax;
   const result = {
     label: LABEL,
-    config: { CLIENT, SERVERS: APIS.length, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S, PICKUP_S, REJECT_PCT, IGNORE_PCT, CANCEL_PCT },
+    config: { CLIENT, SERVERS: APIS.length, DRIVERS, OPEN_CUSTOMERS, ORDER_RATE, DURATION, TRIP_S, PICKUP_S, REJECT_PCT, IGNORE_PCT, CANCEL_PCT, RATE_PLAN },
+    t0, bucketS: BUCKET_S, buckets,
     counters,
     completionRatePct: expectedToComplete > 0 ? +((100 * counters.completed) / expectedToComplete).toFixed(1) : null,
     errorRatePct: +((100 * Object.values(errs).reduce((x, y) => x + y, 0)) / Math.max(1, Object.values(lat).reduce((x, m) => x + m.n, 0))).toFixed(2),

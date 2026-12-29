@@ -7,19 +7,32 @@
 const url = process.env.REDIS_URL;
 if (!url) { console.error('REDIS_URL yoxdur'); process.exit(1); }
 
+// İlk arqument: RUN_ID — YALNIZ həmin testin nəticəsi (köhnə testin PASS-ı yeni testin yerinə göstərilməsin).
+// --durum RUN_ID: testin mərhələsi (bir sətir).
+const args = process.argv.slice(2);
+const durum = args[0] === '--durum';
+const RUN = durum ? args[1] : args[0];
+setTimeout(() => { console.error('REDIS-BAGLANTI: Redis-ə qoşulmaq olmadı (bağlantı limiti dolu?)'); process.exit(3); }, 60000).unref();
+
 (async () => {
   const { createClient } = require('redis');
   const c = createClient({ url, socket: url.startsWith('rediss://') ? { tls: true, rejectUnauthorized: false } : {} });
   c.on('error', () => {});
   await c.connect();
-  const load = JSON.parse((await c.get('results:load:last')) || 'null');
+  if (durum) {
+    console.log(`DURUM: ${(await c.get(`lt:${RUN}:durum`)) || 'YOX'}`);
+    await c.quit();
+    return;
+  }
+  const load = JSON.parse((await c.get(RUN ? `results:load:${RUN}` : 'results:load:last')) || 'null');
+  const state = RUN ? await c.get(`lt:${RUN}:durum`) : null;
   const e2e = JSON.parse((await c.get('results:e2e:last')) || 'null');
   const maps = [];
-  for (const k of await c.keys('results:map:*')) maps.push(JSON.parse((await c.get(k)) || 'null'));
+  for (const k of RUN ? [`results:map:${RUN}`] : await c.keys('results:map:*')) maps.push(JSON.parse((await c.get(k)) || 'null'));
   await c.quit();
 
   console.log('==================== YÜK TESTİ ====================');
-  if (!load) console.log('Nəticə yoxdur.');
+  if (!load) console.log(`Nəticə yoxdur.${RUN ? ` NETICE-YOX ${RUN} | son mərhələ: ${state || 'yoxdur'}` : ''}`);
   else {
     console.log(`RUN_ID: ${load.runId} | bitdi: ${load.finishedAt}`);
     console.log(load.text || '');

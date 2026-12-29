@@ -49,6 +49,19 @@ const rnd = (r) => (Math.random() - 0.5) * 2 * r;
     };
   });
   for (let i = 0; i < drivers.length; i += 2000) await Driver.insertMany(drivers.slice(i, i + 2000), { ordered: false });
+  // AYNA yük testi: sənədsiz sürücü sifariş ala bilmədiyi üçün hamısına saxta sənəd və avtomobil
+  if (process.env.LOADTEST_AYNA === '1') {
+    const { Vehicle, DriverPermit } = require(path.join(appDir, 'src/models'));
+    await Promise.all([Vehicle.deleteMany({}), DriverPermit.deleteMany({})]);
+    const cur = await Driver.find().select('_id').lean();
+    for (let i = 0; i < cur.length; i += 2000) {
+      const part = cur.slice(i, i + 2000);
+      const cars = part.map((d, k) => ({ _id: new mongoose.Types.ObjectId(), driverId: d._id, make: 'LT', model: 'LT', color: 'Ağ', plateNumber: `98-LT-${i + k}`, year: 2020 }));
+      await Vehicle.insertMany(cars, { ordered: false });
+      await Driver.bulkWrite(part.map((d, k) => ({ updateOne: { filter: { _id: d._id }, update: { $set: { vehicleId: cars[k]._id } } } })), { ordered: false });
+      await DriverPermit.insertMany(part.map((d, k) => ({ driverId: d._id, licenseNo: `LT${1000000 + i + k}`, voen: '1234567890', taxCertificateNo: 'LT', permitNo: 'LT', cardNo: 'LT', trainingNo: 'LT', status: 'APPROVED' })), { ordered: false });
+    }
+  }
   const customers = users.filter((u) => u.role === 'CUSTOMER').map((u) => ({ userId: u._id }));
   for (let i = 0; i < customers.length; i += 2000) await Customer.insertMany(customers.slice(i, i + 2000), { ordered: false });
 

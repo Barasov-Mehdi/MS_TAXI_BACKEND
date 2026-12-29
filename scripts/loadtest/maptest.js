@@ -29,7 +29,9 @@ const FAIL_ERR_PCT = 1;
 const FAIL_P95_MS = 1500;
 
 if (!MAP_URL || !MAP_KEY) { console.error('MAP_URL və MAP_KEY lazımdır'); process.exit(2); }
-if (/baras-map-55b9/i.test(MAP_URL)) { console.error('Bu PRODUCTION xəritə serveridir. Test tətbiqinin ünvanını verin.'); process.exit(2); }
+// MAPTEST_ALLOW_OLD: köhnə baras-map artıq test üçündür (yuk.js verir; istifadəçinin icazəsi ilə, 29.12.2026)
+const OLD_OK = process.env.MAPTEST_ALLOW_OLD === '1';
+if (!OLD_OK && /baras-map-55b9/i.test(MAP_URL)) { console.error('Bu PRODUCTION xəritə serveridir. Test tətbiqinin ünvanını verin.'); process.exit(2); }
 
 // Şəhərlər (çəki = sorğu payı). Bakı əsas yükdür.
 const CITIES = [
@@ -169,8 +171,26 @@ async function main() {
   } catch (e) { console.error('Stil oxunmadı:', e.message); }
   if (!tileTmpl && mix.some(([k]) => k === 'tile')) { console.error('Karo ünvanı tapılmadı — server hazır deyil?'); process.exit(3); }
   // Stildəki ünvan PUBLIC_URL-dəndir: test serverində yanlış qurulubsa production-a getməsin
-  if (tileTmpl && /baras-map-55b9/i.test(tileTmpl)) { console.error('Stil production ünvanını göstərir (PUBLIC_URL yanlışdır). Dayandırıldı.'); process.exit(2); }
+  if (!OLD_OK && tileTmpl && /baras-map-55b9/i.test(tileTmpl)) { console.error('Stil production ünvanını göstərir (PUBLIC_URL yanlışdır). Dayandırıldı.'); process.exit(2); }
 
+  // Sifariş testi ilə EYNİ ANDA: ölçmənin başlanğıcını (ramp bitəndə) əsas maşın Redis-ə yazır
+  if (process.env.SYNC_RUN && process.env.REDIS_URL) {
+    const { createClient } = require('redis');
+    const url = process.env.REDIS_URL;
+    const c = createClient({ url, socket: url.startsWith('rediss://') ? { tls: true, rejectUnauthorized: false } : {} });
+    c.on('error', () => {});
+    await Promise.race([c.connect(), new Promise((_, no) => { setTimeout(() => no(new Error('REDIS-BAGLANTI: 45 san')), 45000).unref(); })]);
+    let at = 0;
+    for (let i = 0; i < 360 && !at; i += 1) {
+      if (await c.get(`lt:${process.env.SYNC_RUN}:abort`)) { console.error('Sifariş testi dayandı'); process.exit(1); }
+      at = Number(await c.get(`lt:${process.env.SYNC_RUN}:olcum`));
+      if (!at) await new Promise((r) => setTimeout(r, 5000));
+    }
+    await c.quit();
+    if (!at) { console.error('Sifariş testi 30 dəq-də başlamadı'); process.exit(1); }
+    console.log(`Sifariş testi ilə birlikdə başlayacaq: ${new Date(at).toISOString()}`);
+    await new Promise((r) => setTimeout(r, Math.max(0, at - Date.now())));
+  }
   // İsinmə: OSRM / disk keşi
   await Promise.allSettled(Array.from({ length: 30 }, () => one(pickKind(), { kinds: {}, errors: {}, unauthorized: 0 })));
 
@@ -199,11 +219,11 @@ async function main() {
       const url = process.env.REDIS_URL;
       const c = createClient({ url, socket: url.startsWith('rediss://') ? { tls: true, rejectUnauthorized: false } : {} });
       c.on('error', () => {});
-      await c.connect();
+      await Promise.race([c.connect(), new Promise((_, no) => { setTimeout(() => no(new Error('REDIS-BAGLANTI: 45 san')), 45000).unref(); })]);
       await c.set(`results:map:${LABEL}`, JSON.stringify(summary), { EX: 7 * 24 * 3600 });
       await c.quit();
     } catch (e) { console.error('Redis-ə yazılmadı:', e.message); }
   }
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().then(() => process.exit()).catch((e) => { console.error(e); process.exit(1); });

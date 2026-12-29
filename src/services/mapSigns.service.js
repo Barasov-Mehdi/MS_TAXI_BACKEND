@@ -85,8 +85,8 @@ async function build(x, y) {
   ]);
   const key = `${x}-${y}`;
   const here = (r) => tileOf(r.location.coordinates[0], r.location.coordinates[1]) === key;
-  const byId = (a, b) => (String(a._id) < String(b._id) ? -1 : 1);
-  const mine = (rows) => rows.filter(here).sort(byId); // sabit sıra → məzmun dəyişməyibsə ETag da dəyişmir
+  // _id mətni hər sətir üçün BİR dəfə hesablanır (müqayisədə hesablananda sıralama prosessorun böyük hissəsini alırdı)
+  const mine = (rows) => rows.filter(here).map((r) => [String(r._id), r]).sort((a, b) => (a[0] < b[0] ? -1 : 1)).map((a) => a[1]); // sabit sıra → məzmun dəyişməyibsə ETag da dəyişmir
 
   // Müddət: bu ana qədər başlayacaq / bitəcək ən yaxın reklam
   let change = Infinity;
@@ -151,10 +151,29 @@ async function versions(keys) {
   }
 }
 
+/**
+ * Eyni anda ən çox MAX_BUILDS kvadrat qurulur, qalanı növbə gözləyir. Server təzə başlayanda yaddaş boşdur və yüzlərlə kvadrat
+ * bir anda istənir: hamısı birdən qurulanda proses yarım saniyədən çox donurdu və sifariş sorğuları da gecikirdi.
+ */
+const MAX_BUILDS = 3;
+let building = 0;
+const queue = [];
+async function buildQueued(x, y) {
+  if (building >= MAX_BUILDS) await new Promise((go) => { queue.push(go); });
+  else building += 1;
+  try {
+    return await build(x, y);
+  } finally {
+    const next = queue.shift(); // yer növbətiyə keçir: say dəyişmir
+    if (next) next();
+    else building -= 1;
+  }
+}
+
 function load(key, x, y, ver) {
   const id = `${key}|${ver}`;
   if (!inflight.has(id)) {
-    inflight.set(id, build(x, y).then((b) => {
+    inflight.set(id, buildQueued(x, y).then((b) => {
       const at = Date.now();
       const v = { ...b, ver, loadedAt: at, checkedAt: at, hard: HARD_MS * (0.8 + Math.random() * 0.4) };
       put(key, v);

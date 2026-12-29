@@ -89,9 +89,24 @@ async function coord() {
   const url = process.env.REDIS_URL;
   if (!url) die('Paylanmış test üçün REDIS_URL lazımdır');
   rc = createClient({ url, socket: url.startsWith('rediss://') ? { tls: true, rejectUnauthorized: false } : {} });
-  rc.on('error', () => {});
-  await rc.connect();
+  let lastErr = '';
+  rc.on('error', (e) => { lastErr = (e && (e.message || e.code)) || ''; });
+  // Bağlantı limiti dolu Redis-də node-redis sonsuz təkrar edirdi: yük maşınları xəta vermədən saatlarla asılı qalırdı
+  let t;
+  const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(`REDIS-BAGLANTI: 45 san-də qoşulmadı (${lastErr || 'cavab yoxdur'})`)), 45000); });
+  try { await Promise.race([rc.connect(), late]); } catch (e) { die(e.message); } finally { clearTimeout(t); }
   return rc;
+}
+/** Mərhələ: 2-test.ps1 buradan oxuyur (results.js --durum). Yalnız əsas maşın yazır. */
+async function phase(text) {
+  if (!MAIN || !process.env.REDIS_URL) return;
+  try { await (await coord()).set(K('durum'), `${new Date().toISOString().slice(11, 19)} ${text}`, { EX: 24 * 3600 }); } catch (_) { /* test davam etsin */ }
+}
+/** Əsas maşın dayanırsa digərləri gözləməsin. */
+async function abort(why) {
+  await phase(`DAYANDI: ${why}`);
+  if (SHARDS > 1) await (await coord()).set(K('abort'), why, { EX: 24 * 3600 }).catch(() => {});
+  die(why);
 }
 const K = (x) => `lt:${RUN_ID}:${x}`;
 async function waitKey(key, timeoutMs) {
@@ -100,6 +115,8 @@ async function waitKey(key, timeoutMs) {
   while (Date.now() < until) {
     const v = await c.get(key);
     if (v !== null) return v;
+    const a = await c.get(K('abort'));
+    if (a) die(`Əsas maşın dayandı: ${a}`);
     await new Promise((r) => setTimeout(r, 1000));
   }
   return null;
@@ -141,6 +158,8 @@ function run(cmd, args, env, outFile) {
   } catch (_) { die('socket.io-client qurulmadı'); }
   baseEnv.NODE_PATH = '/tmp/sio/node_modules';
 
+  // RATE_PLAN: bütün maşınların CƏMİ sürəti ilə pillələr, məs. "10:1800,20:1800" (RATE = ən böyüyü olmalıdır)
+  const PLAN = String(process.env.RATE_PLAN || '').split(',').filter(Boolean).map((x) => x.split(':').map(Number));
   const rateFor = (d, c) => (process.env.RATE ? Number(process.env.RATE) : Math.max(0.5, Math.round(((d + c) / 4000) * 10) / 10));
   const plan = STEPS.map(({ d, c }) => ({ d, c, rate: rateFor(d, c) }));
   // Generator sayı (aşağıdakı dövrlə EYNİ düstur): hesab ehtiyatı generator sayına görə hesablanır
@@ -163,13 +182,14 @@ function run(cmd, args, env, outFile) {
 
   const accFile = path.join(__dirname, 'accounts.json');
   if (MAIN) {
+    await phase('HAZIRLIK hesaplar');
     console.log('== Tarif və admin');
-    if (await run('node', ['src/jobs/seed.js'], baseEnv)) die('seed alınmadı');
+    if (await run('node', ['src/jobs/seed.js'], baseEnv)) await abort('seed alınmadı');
     console.log(`== Saxta hesablar: ${needD} sürücü / ${needC} sərnişin`);
-    if (await run('node', ['scripts/loadtest/seed.js', String(needD), String(needC)], baseEnv)) die('loadtest seed alınmadı');
+    if (await run('node', ['scripts/loadtest/seed.js', String(needD), String(needC)], baseEnv)) await abort('loadtest seed alınmadı');
     if (SHARDS > 1) {
       const c = await coord();
-      await c.set(K('accounts'), fs.readFileSync(accFile, 'utf8'), { EX: 4 * 3600 });
+      await c.set(K('accounts'), fs.readFileSync(accFile, 'utf8'), { EX: 8 * 3600 });
       console.log(`== Paylanmış test: ${SHARDS} maşın (RUN_ID=${RUN_ID}); digər maşınlar hesabları aldı`);
     }
   } else {
@@ -206,7 +226,7 @@ function run(cmd, args, env, outFile) {
     console.log(`\n== KADEME ${label}: ${perD * gens} sürücü + ${perC * gens} sərnişin, ${st.rate}/san sifariş, ${DURATION} san, ${gens} generator`);
 
     if (MAIN) {
-      if (await run('node', ['scripts/loadtest/prep.js', String(perD * gens)], { ...baseEnv, PREP_ONLINE: '0' })) die('prep alınmadı');
+      if (await run('node', ['scripts/loadtest/prep.js', String(perD * gens)], { ...baseEnv, PREP_ONLINE: '0' })) await abort('prep alınmadı');
       await new Promise((r) => setTimeout(r, 5000));
     }
     if (SHARDS > 1) {
@@ -215,9 +235,11 @@ function run(cmd, args, env, outFile) {
       let startAt;
       if (MAIN) {
         startAt = Date.now() + 20000;
-        await c.set(K(`go:${label}`), String(startAt), { EX: 3 * 3600 });
+        await c.set(K(`go:${label}`), String(startAt), { EX: 8 * 3600 });
+        await c.set(K('olcum'), String(startAt + Number(ramp) * 1000), { EX: 8 * 3600 }); // xəritə testi pillələri eyni anda başlatsın
+        await phase(`YUK BASLADI ${label}`);
       } else {
-        startAt = Number(await waitKey(K(`go:${label}`), 60 * 60 * 1000));
+        startAt = Number(await waitKey(K(`go:${label}`), (15 * 60 + DURATION + total / 100 + Number(baseEnv.TRIP_S)) * 1000));
         if (!startAt) die('Əsas maşından başlama siqnalı gəlmədi');
       }
       const wait = startAt - Date.now();
@@ -236,7 +258,7 @@ function run(cmd, args, env, outFile) {
         peak = Math.max(peak, m.rss); swapPeak = Math.max(swapPeak, m.swap);
         c.hSet(K(`hb:${label}`), String(SHARD), JSON.stringify({ t: Date.now(), rss: m.rss, peak, swapPeak, dyno: process.env.DYNO })).catch(() => {});
       }, 10000);
-      await c.expire(K(`hb:${label}`), 3 * 3600).catch(() => {});
+      await c.expire(K(`hb:${label}`), 8 * 3600).catch(() => {});
     }
     const jobs = MAIN ? [run('node', ['scripts/loadtest/capmon.js'], stepEnv, capFile)] : [];
     const genFiles = [];
@@ -247,6 +269,7 @@ function run(cmd, args, env, outFile) {
         ...stepEnv,
         GEN_COUNT: String(gens), GEN_INDEX: String(g), LABEL: `${label}-g${g}`,
         DRIVERS: String(perD), OPEN_CUSTOMERS: String(perC), ORDER_RATE: String(Math.round((st.rate / gens) * 1000) / 1000),
+        RATE_PLAN: PLAN.map(([r, sec]) => `${Math.round((r / gens) * 10000) / 10000}:${sec}`).join(','),
       }, gf));
     }
     await Promise.all(jobs);
@@ -264,7 +287,7 @@ function run(cmd, args, env, outFile) {
         try { body = fs.readFileSync(gf, 'utf8'); } catch (_) { /* yox */ }
         await c.rPush(K(`res:${label}`), JSON.stringify({ name: path.basename(gf), body, tl }));
       }
-      await c.expire(K(`res:${label}`), 3 * 3600);
+      await c.expire(K(`res:${label}`), 8 * 3600);
       if (!MAIN) {
         console.log(`== ${label}: bu maşının nəticələri göndərildi, əsas maşının qərarı gözlənilir...`);
         const v = await waitKey(K(`verdict:${label}`), 20 * 60 * 1000);
@@ -273,7 +296,8 @@ function run(cmd, args, env, outFile) {
         continue;
       }
       // Əsas maşın: bütün generatorların nəticəsini gözləyir
-      const until = Date.now() + 10 * 60 * 1000;
+      // Son sifarişlərin səfəri TRIP_S qədər davam edir: uzun səfərli testdə 10 dəq azdır (nəticə yalandan "itmiş" sayılırdı)
+      const until = Date.now() + 10 * 60 * 1000 + Number(baseEnv.TRIP_S) * 1000;
       while (Date.now() < until && (await c.lLen(K(`res:${label}`))) < gens) await new Promise((r) => setTimeout(r, 2000));
       const items = (await c.lRange(K(`res:${label}`), 0, -1)).map((x) => JSON.parse(x));
       missing = Math.max(0, gens - items.length);
@@ -290,6 +314,7 @@ function run(cmd, args, env, outFile) {
       }
     }
 
+    await phase(`NETICE ${label}`);
     const mergeOut = path.join(resDir, `${label}-merge.txt`);
     await run('node', ['scripts/loadtest/merge.js', label, capFile, ...genFiles], baseEnv, mergeOut);
     try {
@@ -340,7 +365,7 @@ function run(cmd, args, env, outFile) {
     });
     stageResults.push({ label, verdict, genCpuMax, summary: res });
     if (res) console.log(`SUMMARY_JSON ${label} ${JSON.stringify({ verdict: res.verdict, reasons: res.reasons, orders: res.orders, sockets: res.sockets, errors: res.errors, server: res.server })}`);
-    if (SHARDS > 1) await (await coord()).set(K(`verdict:${label}`), verdict, { EX: 3 * 3600 });
+    if (SHARDS > 1) await (await coord()).set(K(`verdict:${label}`), verdict, { EX: 8 * 3600 });
     if (verdict !== 'PASS' && !KEEP_GOING) { console.log('!! Bu kademe keçmədi — böyük kademələr işə salınmır (KEEP_GOING=1 ilə davam etmək olar).'); break; }
   }
 
@@ -352,6 +377,7 @@ function run(cmd, args, env, outFile) {
   console.log('\n==== ÜMUMİ NƏTİCƏ ====');
   console.table(table);
   await saveResults(table);
+  await phase('BITDI');
   if (rc) await rc.quit().catch(() => {});
   if (AUTO) {
     const passed = table.filter((r) => r.Netice === 'PASS');
@@ -367,4 +393,4 @@ function run(cmd, args, env, outFile) {
       console.log(`${last.EyniVaxtli}-də keçmədi (${last.Netice}).`);
     }
   }
-})().catch((e) => die(e && e.message));
+})().catch(async (e) => { if (MAIN && rc && rc.isReady) await abort((e && e.message) || 'xəta'); die(e && e.message); });
