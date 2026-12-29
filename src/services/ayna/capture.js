@@ -93,25 +93,35 @@ async function syncWork(driver, at) {
   }
 }
 
-/** Sürücü məcburi bölgədədir və ya oradan götürülən sifarişi aparır. */
-async function inScope(driver, order) {
-  if ((await regions.driversInScope([driver])).size) return true;
-  return !!order && (await regions.ordersInScope([order])).size > 0;
-}
-
-/** Avtomobilin statusu (dəyişibsə hadisə). work: iş vaxtını da hazırkı vəziyyətə uyğunlaşdır (yalnız reconcile). */
-async function refreshVehicle(driverId, at = new Date(), { work = false } = {}) {
-  const driver = await Driver.findById(driverId).select('isOnline currentOrderId onlineSince offlineReason cityId location').lean();
-  if (!driver) return;
-  if (work) await syncWork(driver, at);
-  if (cfg.mode() !== 'live') return;
-  const order = driver.currentOrderId ? await Order.findById(driver.currentOrderId).select('status cityId pickup driverId').lean() : null;
-  if (!(await inScope(driver, order))) return;
-  const status = vehicleStatus(driver, order && order.status);
-  const old = await AynaVehicleState.findById(driver._id).lean();
-  if (old && old.status === status) return;
-  await AynaVehicleState.updateOne({ _id: driver._id }, { $set: { status, at } }, { upsert: true });
-  await enqueue([{ kind: 'vehicle', key: `v:${driver._id}:${new Date(at).getTime()}:${status}`, at, driverId: driver._id, data: { status } }]);
+/**
+ * Avtomobillərin statusu (dəyişəni hadisə olur). Bütün dəstə bir neçə sorğu ilə işlənir: hər sürücü üçün ayrıca sorğu
+ * edildikdə lider serverdə sifariş axını nəzərə çarpacaq qədər yavaşlayırdı (yük testi, dekabr 2026).
+ * @param {Map<string, Date>} at  driverId → dəyişmə vaxtı
+ */
+async function refreshVehicles(at) {
+  if (!at.size || cfg.mode() !== 'live') return;
+  const ids = [...at.keys()];
+  const [drivers, states] = await Promise.all([
+    Driver.find({ _id: { $in: ids } }).select('isOnline currentOrderId cityId location').lean(),
+    AynaVehicleState.find({ _id: { $in: ids } }).lean(),
+  ]);
+  const orderIds = drivers.map((d) => d.currentOrderId).filter(Boolean);
+  const orders = orderIds.length ? await Order.find({ _id: { $in: orderIds } }).select('status cityId pickup driverId').lean() : [];
+  const statusOf = new Map(orders.map((o) => [String(o._id), o.status]));
+  const old = new Map(states.map((x) => [String(x._id), x.status]));
+  const changed = drivers
+    .map((d) => ({ d, status: vehicleStatus(d, statusOf.get(String(d.currentOrderId))) }))
+    .filter((x) => old.get(String(x.d._id)) !== x.status);
+  if (!changed.length) return;
+  // Məcburi bölgə: sürücünün özü oradadır və ya oradan götürülən sifarişi aparır
+  const byPlace = await regions.driversInScope(changed.map((x) => x.d));
+  const busy = new Set(changed.filter((x) => !byPlace.has(String(x.d._id))).map((x) => String(x.d.currentOrderId)));
+  const byOrder = busy.size ? await regions.ordersInScope(orders.filter((o) => busy.has(String(o._id)))) : new Set();
+  const rows = changed.filter((x) => byPlace.has(String(x.d._id)) || byOrder.has(String(x.d.currentOrderId)));
+  if (!rows.length) return;
+  const time = (x) => at.get(String(x.d._id));
+  await enqueue(rows.map((x) => ({ kind: 'vehicle', key: `v:${x.d._id}:${new Date(time(x)).getTime()}:${x.status}`, at: time(x), driverId: x.d._id, data: { status: x.status } })));
+  await AynaVehicleState.bulkWrite(rows.map((x) => ({ updateOne: { filter: { _id: x.d._id }, update: { $set: { status: x.status, at: time(x) } }, upsert: true } })), { ordered: false });
 }
 
 // ---------------------------------------------------------------- axın
@@ -162,6 +172,7 @@ async function enqueueHistory(rows) {
 }
 
 const PARALLEL = 10;
+const GATHER_MS = 500;
 async function each(list, fn) {
   let i = 0;
   await Promise.all(Array.from({ length: Math.min(PARALLEL, list.length) }, async () => {
@@ -180,10 +191,10 @@ async function handleBatch(batch) {
     const f = (e.updateDescription && e.updateDescription.updatedFields) || {};
     if (typeof f.isOnline === 'boolean') online.set(id, [...(online.get(id) || []), { at: timeOf(e), d: { _id: e.documentKey._id, ...f } }]);
   }
-  await each([...drivers], async ([id, at]) => {
-    for (const x of online.get(id) || []) await syncWork(x.d, x.at);
-    await refreshVehicle(id, at);
+  await each([...online.values()], async (steps) => {
+    for (const x of steps) await syncWork(x.d, x.at);
   });
+  await refreshVehicles(drivers);
   info.lastEventAt = new Date();
 }
 
@@ -195,8 +206,16 @@ async function reconcile(since) {
   let n = 0;
   if (since) n = await backfillOrders(since);
   const open = await DriverWorkPeriod.find({ endAt: null }).distinct('driverId');
-  const cur = Driver.find({ $or: [{ isOnline: true }, { _id: { $in: open } }] }).select('_id').lean().cursor();
-  for await (const d of cur) await refreshVehicle(d._id, new Date(), { work: true });
+  let last = null;
+  for (;;) {
+    const q = { $or: [{ isOnline: true }, { _id: { $in: open } }] };
+    const rows = await Driver.find(last ? { $and: [q, { _id: { $gt: last } }] } : q).sort({ _id: 1 }).limit(500).select('isOnline onlineSince offlineReason').lean();
+    if (!rows.length) break;
+    last = rows[rows.length - 1]._id;
+    const now = new Date();
+    await each(rows, (d) => syncWork(d, now));
+    await refreshVehicles(new Map(rows.map((d) => [String(d._id), now])));
+  }
   return n;
 }
 
@@ -260,6 +279,7 @@ async function loop(s) {
 async function work(s) {
   try {
     while (pending.length && stream === s) {
+      if (pending.length < 200) await new Promise((r) => { setTimeout(r, GATHER_MS); }); // tək-tək yox, dəstə ilə
       const batch = pending.splice(0, 200);
       await handleBatch(batch);
       if (Date.now() - savedAt > 1000 || !pending.length) {
@@ -303,4 +323,4 @@ async function stop() {
   if (s) await s.close().catch(() => {});
 }
 
-module.exports = { start, stop, info, orderRow, syncWork, refreshVehicle, handleBatch, reconcile, backfillOrders, readState };
+module.exports = { start, stop, info, orderRow, syncWork, refreshVehicles, handleBatch, reconcile, backfillOrders, readState };

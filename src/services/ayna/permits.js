@@ -83,8 +83,18 @@ async function onlineBlock(driverId, settings) {
 
 /** Sifariş məcburi bölgədə götürülürsə → sənədsiz sürücülər (id → səbəb). */
 async function blockedForOrder(drivers, orderCityId, settings) {
-  return (await regions.orderNeedsPermit(orderCityId, settings)) ? blockedReasons(drivers) : new Map();
+  if (!(await regions.orderNeedsPermit(orderCityId, settings))) return new Map();
+  // Sənədli sürücü 20 san yadda qalır: hər sifariş axtarışında və qəbulda eyni sənədlər yenidən oxunmasın
+  // (sənəd ləğv olunanda enforce() onsuz da ən geci 20 san-dən bir işləyir)
+  const now = Date.now();
+  const rest = drivers.filter((d) => !(okUntil.get(String(d._id)) > now));
+  if (!rest.length) return new Map();
+  const blocked = await blockedReasons(rest);
+  if (okUntil.size > 50_000) okUntil.clear();
+  for (const d of rest) if (!blocked.has(String(d._id))) okUntil.set(String(d._id), now + 20_000);
+  return blocked;
 }
+const okUntil = new Map();
 
 /**
  * Onlayn qalan sənədsiz sürücüləri oflayn edir (qayda açılanda, sənədin vaxtı bitəndə, admin "Sənədsiz" seçəndə).
