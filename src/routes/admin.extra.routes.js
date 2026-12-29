@@ -422,6 +422,16 @@ router.get('/reports', async (req, res, next) => {
       const cityOf = new Map(drv.map((d) => [String(d._id), d.cityId ? String(d.cityId) : null]));
       rows = dailyStats.regroup(rows, (r) => cityOf.get(String(r._id)) || null);
     }
+    // Cəm BÜTÜN sətirlərdən: əvvəl siyahı 1000-ə kəsiləndən SONRA hesablanırdı və 1000-dən çox sürücüdə az çıxırdı
+    const totals = rows.reduce(
+      (t, r) => ({
+        trips: t.trips + r.trips,
+        grossMinor: t.grossMinor + r.gross,
+        commissionMinor: t.commissionMinor + r.commission,
+        netMinor: t.netMinor + r.net,
+      }),
+      { trips: 0, grossMinor: 0, commissionMinor: 0, netMinor: 0 }
+    );
     rows = rows
       .sort(groupBy === 'day' ? (x, y) => (x._id < y._id ? -1 : 1) : (x, y) => y.gross - x.gross)
       .slice(0, 1000);
@@ -444,15 +454,6 @@ router.get('/reports', async (req, res, next) => {
       netMinor: r.net,
       distanceKm: Math.round((r.distance || 0) / 100) / 10,
     }));
-    const totals = out.reduce(
-      (t, r) => ({
-        trips: t.trips + r.trips,
-        grossMinor: t.grossMinor + r.grossMinor,
-        commissionMinor: t.commissionMinor + r.commissionMinor,
-        netMinor: t.netMinor + r.netMinor,
-      }),
-      { trips: 0, grossMinor: 0, commissionMinor: 0, netMinor: 0 }
-    );
     // Eyni dövrdə ləğv/cavabsız sifarişlər (kontekst üçün)
     const scope = await scopedOrderFilter(req);
     const oq = { createdAt: match.completedAt, ...(scope ? { $and: [scope] } : {}) };

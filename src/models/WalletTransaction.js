@@ -21,5 +21,7 @@ schema.index({ idempotencyKey: 1 }, { unique: true });
 // Sürücü balans tarixçəsi və sifarişə görə komissiya axtarışı
 schema.index({ driverId: 1, createdAt: -1 });
 schema.index({ referenceId: 1 });
+// Admin → son balans əməliyyatları (bütün sürücülər): indekssiz bütün jurnal oxunurdu (3M sifarişdə ~1.3 san)
+schema.index({ createdAt: -1 });
 
 module.exports = mongoose.model('WalletTransaction', schema);

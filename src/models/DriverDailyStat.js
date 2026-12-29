@@ -26,6 +26,8 @@ const schema = new mongoose.Schema(
 );
 
 schema.index({ day: 1, driverId: 1 });
+// Hesabat yalnız indeksdən oxunur (sənədlərə baxmadan): 180 gün × 22 000 sürücüdə 30 san-dən çox çəkirdi
+schema.index({ day: 1, driverId: 1, trips: 1, grossMinor: 1, commissionMinor: 1, netMinor: 1, distanceMeters: 1 }, { name: 'report_cover' });
 schema.index({ driverId: 1, day: 1 });
 
 module.exports = mongoose.model('DriverDailyStat', schema);

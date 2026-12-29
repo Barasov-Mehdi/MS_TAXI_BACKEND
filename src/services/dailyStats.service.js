@@ -172,6 +172,9 @@ async function aggregate({ from, to, driverIds = null, by = 'day' }) {
     if (driverIds) match.driverId = { $in: driverIds };
     parts.push(DriverDailyStat.aggregate([
       { $match: match },
+      // Sürücü üzrə: $unwind nəticəni dəyişmir (driverId tək dəyərdir), amma MongoDB 8 qruplaşdırmanı klassik mühərrikdə edir.
+      // Standart (SBE) mühərrik on minlərlə qrupda ~10 dəfə yavaşdır: 180 gün × 22 000 sürücü 50 san → 5 san.
+      ...(by === 'day' ? [] : [{ $unwind: '$driverId' }]),
       { $group: { _id: by === 'day' ? '$day' : '$driverId', ...SUMS({ trips: '$trips', gross: '$grossMinor', commission: '$commissionMinor', net: '$netMinor', distance: '$distanceMeters' }) } },
     ]).allowDiskUse(true));
   }
