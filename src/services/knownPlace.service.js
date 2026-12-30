@@ -3,6 +3,7 @@
  * Müştəri tətbiqi əvvəlcə buradan soruşur; kifayət qədər nəticə yoxdursa Mapbox-a gedir.
  */
 const mongoose = require('mongoose');
+const { ByteCache, mb } = require('../utils/byteCache');
 const { KnownPlace, StreetLine } = require('../models');
 const { AppError } = require('../utils/errors');
 const { haversineMeters: hav } = require('../utils/geo');
@@ -120,6 +121,16 @@ async function search(query, near, { limit = 10, kinds = null } = {}) {
     );
   }
   const lists = await Promise.all(jobs);
+  // "Bülbül 2": 2 ilə başlayan 20–29, 200… evlər də uyğun gəlir və siyahını doldurub məhz 2 nömrəli evi kənarda qoya bilərdi.
+  // Siyahı dolubsa dəqiq nömrə ayrıca soruşulur.
+  const exactNum = houseNumberToken(tokens);
+  if (near && exactNum && lists[1].length >= CANDIDATES) {
+    lists.push(await KnownPlace.find({
+      ...filter,
+      $and: [{ tokens: exactNum }, ...filter.$and],
+      location: { $geoWithin: { $centerSphere: [[near.lng, near.lat], LOCAL_RADIUS_M / EARTH_RADIUS_M] } },
+    }).select(fields).limit(CANDIDATES).read(FAR).lean());
+  }
 
   const seen = new Set();
   const scored = [];
@@ -247,8 +258,8 @@ const HOUSE_TILE_ZOOM = 15; // ~1.2 km kvadrat (Azərbaycan enliyində)
 const HOUSE_TILE_LIMIT = 2500;
 // Qısa: bir neçə dyno olanda admin-in əlavə etdiyi ev digər serverlərdə də tez görünsün
 const HOUSE_CACHE_MS = 2 * 60 * 1000;
-const HOUSE_CACHE_MAX = 3000;
-const houseCache = new Map(); // "15/x/y" → { at, data }
+// "15/x/y" → GeoJSON. Sıx məhəllədə bir kvadrat 770 KB-a qədər yer tutur: say ilə yox, yaddaşla məhduddur
+const houseCache = new ByteCache({ maxBytes: mb('HOUSE_CACHE_MB', 24), ttlMs: HOUSE_CACHE_MS });
 
 function tileBounds(z, x, y) {
   const n = 2 ** z;
@@ -278,7 +289,7 @@ function validTile(z, x, y) {
 async function houseNumbersInTile(tile) {
   const key = `${tile.z}/${tile.x}/${tile.y}`;
   const hit = houseCache.get(key);
-  if (hit && Date.now() - hit.at < HOUSE_CACHE_MS) return hit.data;
+  if (hit) return hit;
 
   let features = [];
   if (!tile.empty) {
@@ -317,8 +328,7 @@ async function houseNumbersInTile(tile) {
       .filter(Boolean);
   }
   const data = { type: 'FeatureCollection', features };
-  if (houseCache.size >= HOUSE_CACHE_MAX) houseCache.delete(houseCache.keys().next().value);
-  houseCache.set(key, { at: Date.now(), data });
+  houseCache.set(key, data);
   return data;
 }
 

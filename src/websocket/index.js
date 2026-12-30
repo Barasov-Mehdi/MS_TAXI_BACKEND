@@ -181,7 +181,8 @@ function attachWebsocket(httpServer) {
       } catch (_) { /* baza müvəqqəti əlçatan deyil: növbəti yoxlamada */ }
     }, REVALIDATE_MS + Math.floor(Math.random() * 30_000));
     if (revalidate.unref) revalidate.unref();
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason) => {
+      require('../services/capacity.service').noteDrop(reason);
       clearInterval(revalidate);
       evictable.delete(socket);
     });

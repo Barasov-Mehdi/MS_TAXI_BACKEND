@@ -7,6 +7,7 @@
  * Yük:
  *  - kvadrat bir dəfə sıxılır (gzip) və sıxılmış halda prosesin yaddaşındadır (LRU, MAX_BYTES). CACHE_MS bitəndə Mongo-ya YOX, Redis-dəki versiyaya
  *    baxılır; versiya dəyişməyibsə yaddaşdakı cavab davam edir. HARD_MS-də bir dəfə hər halda təzələnir.
+ *  - hazır kvadrat Redis-də də saxlanılır: deploy-dan sonra yaddaşı boş olan server onu yenidən qurmur, qonşu serverdən hazır alır.
  *  - Redis yoxdursa CACHE_MS-dən bir Mongo-dan oxunur (tək server rejimi).
  *  - reklamın başlama / bitmə anı kvadratın "until" vaxtıdır: müddət bitən kimi siyahı yenilənir.
  *  - admin dəyişəndə (touch) yalnız həmin kvadratların versiyası artır və tətbiqlərə YALNIZ bu kvadratların nömrəsi gedir.
@@ -170,12 +171,75 @@ async function buildQueued(x, y) {
   }
 }
 
+// ---------------------------------------------------------------- serverlər arası hazır kvadrat (Redis)
+// Yük testi (30.12.2026): deploy-dan sonra bütün serverlər eyni kvadratları eyni anda bazadan qururdu və radarlar gec gəlirdi.
+const SHARE = process.env.MAP_SIGNS_SHARE !== 'off';
+const SHARE_MAX = 80_000; // bir kvadratın Redis-dəki ən böyük ölçüsü (simvol)
+const LOCK_MS = 4000;
+const shareKey = (key) => `map-signs:t:${key}`;
+let room = { at: 0, ok: false };
+
+/** Redis-də yer varmı (≤ 60 %): kiçik paketdə nişanlar sifariş məlumatının yerini tutmasın. */
+async function hasRoom(c) {
+  if (Date.now() - room.at < 60_000) return room.ok;
+  room = { at: Date.now(), ok: room.ok };
+  const info = String(await c.sendCommand(['INFO', 'memory']));
+  const n = (k) => Number((new RegExp(`^${k}:(\\d+)`, 'm').exec(info) || [])[1] || 0);
+  room.ok = !n('maxmemory') || n('used_memory') < n('maxmemory') * 0.6;
+  return room.ok;
+}
+
+const side = (p) => ({ e: p.e, z: p.seg.z.toString('base64'), c: p.seg.crc, l: p.seg.len });
+const unside = (p) => ({ e: p.e, seg: { z: Buffer.from(p.z, 'base64'), crc: p.c, len: p.l } });
+
+async function fromShared(c, key, ver) {
+  const raw = await c.get(shareKey(key));
+  if (!raw) return null;
+  const s = JSON.parse(raw);
+  const now = Date.now();
+  // Köhnə versiya, müddəti bitən reklam və ya təzələnmə vaxtı çatmış kvadrat götürülmür
+  if (s.v !== ver || (s.u !== null && now >= s.u) || now - s.at >= HARD_MS * 0.8) return null;
+  const customer = unside(s.c);
+  const driver = unside(s.d);
+  return { customer, driver, until: s.u === null ? Infinity : s.u, bytes: customer.seg.z.length + driver.seg.z.length + 1000, builtAt: s.at };
+}
+
+/** Kvadratı başqa serverdən hazır alır; yoxdursa bir server qurur, qalanları qısa müddət onu gözləyir. */
+async function buildShared(key, x, y, ver) {
+  const c = SHARE && ver !== null ? redis.getClient() : null;
+  let lock = false;
+  if (c && c.isReady) {
+    try {
+      for (let i = 0; i < 10; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const ready = await fromShared(c, key, ver);
+        if (ready) return ready;
+        // eslint-disable-next-line no-await-in-loop
+        if (!i) lock = (await c.set(`${shareKey(key)}:l`, '1', { NX: true, PX: LOCK_MS })) === 'OK';
+        if (lock) break;
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((r) => { setTimeout(r, 150); });
+      }
+    } catch (_) { /* Redis cavab vermir: özü qurur */ }
+  }
+  const builtAt = Date.now(); // versiya bundan ƏVVƏL oxunub
+  const b = await buildQueued(x, y);
+  if (c && c.isReady) {
+    (async () => {
+      const s = JSON.stringify({ v: ver, at: builtAt, u: Number.isFinite(b.until) ? b.until : null, c: side(b.customer), d: side(b.driver) });
+      if (s.length <= SHARE_MAX && await hasRoom(c)) await c.set(shareKey(key), s, { PX: HARD_MS });
+      if (lock) await c.del(`${shareKey(key)}:l`);
+    })().catch(() => {});
+  }
+  return { ...b, builtAt };
+}
+
 function load(key, x, y, ver) {
   const id = `${key}|${ver}`;
   if (!inflight.has(id)) {
-    inflight.set(id, buildQueued(x, y).then((b) => {
+    inflight.set(id, buildShared(key, x, y, ver).then(({ builtAt, ...b }) => {
       const at = Date.now();
-      const v = { ...b, ver, loadedAt: at, checkedAt: at, hard: HARD_MS * (0.8 + Math.random() * 0.4) };
+      const v = { ...b, ver, loadedAt: builtAt, checkedAt: at, hard: HARD_MS * (0.8 + Math.random() * 0.4) };
       put(key, v);
       return v;
     }).finally(() => inflight.delete(id)));
@@ -289,6 +353,7 @@ module.exports = {
     cache.clear();
     bytes = 0;
     inflight.clear();
+    room = { at: 0, ok: false };
     clearTimeout(timer);
     timer = null;
     pending = new Set();

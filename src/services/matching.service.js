@@ -311,25 +311,32 @@ async function nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, no
     });
     if (fresh.length) {
       // eslint-disable-next-line no-await-in-loop
-      const docs = await Driver.find({
-        _id: { $in: fresh },
+      const eligible = {
         isOnline: true,
         isActive: true,
         isVerified: true,
         $or: [{ offerLockUntil: null }, { offerLockUntil: { $lte: now } }],
-      }).lean();
-      if (docs.length) {
+      };
+      // İki addım: əvvəl yalnız "boş / məşğul" (kiçik cavab), sonra tam sənəd yalnız seçilən ≤ 70 sürücü üçün.
+      // Yük testi (30.12.2026): sürücülərin çoxu səfərdə olanda hər axtarış 1000-ə qədər TAM sənəd oxuyurdu və
+      // serverlərin CPU-sunu / yaddaşını bu doldururdu. Seçim qaydası dəyişməyib.
+      // eslint-disable-next-line no-await-in-loop
+      const light = await Driver.find({ _id: { $in: fresh }, ...eligible }).select('_id currentOrderId').lean();
+      if (light.length) {
         const order = new Map(fresh.map((id, i) => [id, i]));
-        docs.forEach((d) => live.overlay(d, liveMap.get(String(d._id))));
-        docs.sort((a, b) => order.get(String(a._id)) - order.get(String(b._id)));
+        const near = (x, y) => order.get(String(x._id)) - order.get(String(y._id));
+        light.sort(near);
         // Boş sürücülər (50-yə qədər) + növbə üçün ən yaxın məşğullar (20-yə qədər), məsafəyə görə.
         // Əvvəl sadəcə ən yaxın 50 götürülürdü: sıx nöqtədə (hava limanı, mərkəz) onların çoxu məşğul olanda
         // bir az uzaqdakı boş sürücülər heç baxılmırdı və sifariş "sürücü yoxdur" deyə gözləyirdi.
-        const free = docs.filter((d) => !d.currentOrderId).slice(0, 50);
-        const busy = docs.filter((d) => d.currentOrderId).slice(0, 20);
-        const top = free.concat(busy).sort((a, b) => order.get(String(a._id)) - order.get(String(b._id)));
+        const picked = light.filter((d) => !d.currentOrderId).slice(0, 50)
+          .concat(light.filter((d) => d.currentOrderId).slice(0, 20)).map((d) => d._id);
+        // eslint-disable-next-line no-await-in-loop
+        const top = await Driver.find({ _id: { $in: picked }, ...eligible }).lean();
+        top.forEach((d) => live.overlay(d, liveMap.get(String(d._id))));
+        top.sort(near);
         // Ən yaxınlar arasında boş sürücü yoxdursa və radiusda başqa sürücü də varsa axtarış genişləndirilir
-        if (free.length || hits.length < count) return top;
+        if (top.some((d) => !d.currentOrderId) || hits.length < count) return top;
         if (!fallback) fallback = top;
       }
     }

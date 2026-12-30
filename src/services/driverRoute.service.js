@@ -14,12 +14,13 @@
  * əhəmiyyətsizdir (Redis-də sifariş başına bir açar, 3 saatdan sonra silinir).
  */
 const redis = require('../utils/redis');
+const { ByteCache } = require('../utils/byteCache');
 
 const TTL_SEC = 3 * 60 * 60;
 const MAX_POLY = 40000; // ~ 1500+ nöqtə — şəhərlərarası uzun marşrut da sığır
 const POLY_RE = /^[\x3f-\x7e]+$/; // Google polyline simvolları (63..126)
-const MEM_MAX = 20000;
-const mem = new Map(); // orderId -> { data, exp }
+// Yalnız Redis cavab verməyəndə işlənir; yaddaşla məhduddur (bir xətt 40 KB-a qədər ola bilər)
+const mem = new ByteCache({ maxBytes: 16e6, ttlMs: TTL_SEC * 1000 });
 
 function client() {
   for (const p of ['live', 'main']) {
@@ -51,8 +52,7 @@ async function save(orderId, data) {
       return;
     } catch (_) { /* yaddaşa */ }
   }
-  if (mem.size >= MEM_MAX) mem.delete(mem.keys().next().value);
-  mem.set(String(orderId), { data, exp: Date.now() + TTL_SEC * 1000 });
+  mem.set(String(orderId), data);
 }
 
 async function load(orderId) {
@@ -63,10 +63,7 @@ async function load(orderId) {
       if (v) return JSON.parse(v);
     } catch (_) { /* yaddaşdan */ }
   }
-  const m = mem.get(String(orderId));
-  if (m && m.exp > Date.now()) return m.data;
-  if (m) mem.delete(String(orderId));
-  return null;
+  return mem.get(String(orderId)) || null;
 }
 
 module.exports = { sanitize, save, load, _mem: mem, MAX_POLY };

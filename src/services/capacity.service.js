@@ -110,14 +110,35 @@ function sample() {
     loopP95Ms: loopP95,
     freezes: freezes.slice(),
     rssMb: Math.round(process.memoryUsage().rss / 1048576),
+    heapMb: Math.round(process.memoryUsage().heapUsed / 1048576),
     sockets,
+    drops: { ...drops },
     overload: require('../utils/overload').stats(),
     dispatch: require('../utils/dispatchStats').take(),
   };
   return last;
 }
 
+// Soket qopmalarının səbəbi (proses açılandan bəri). Kütləvi qopma loglanır: "transport close" — şəbəkə / tətbiq,
+// "ping timeout" — telefon və ya server cavab vermir. Yük testində 64 000 qopmanın səbəbi bilinmirdi.
+const drops = {};
+let dropsNow = 0;
+function noteDrop(reason) {
+  const r = String(reason || '?').slice(0, 40);
+  drops[r] = (drops[r] || 0) + 1;
+  dropsNow += 1;
+}
+const MASS_DROP = 200;
+let dropLogAt = 0;
+function logDrops() {
+  if (Date.now() - dropLogAt < 60_000) return;
+  if (dropsNow >= MASS_DROP) console.warn(`[ws] son dəqiqədə ${dropsNow} qopma; açılandan bəri: ${JSON.stringify(drops)}`);
+  dropsNow = 0;
+  dropLogAt = Date.now();
+}
+
 async function publish() {
+  logDrops();
   const s = sample();
   if (!redisReady()) return;
   try {
@@ -338,4 +359,5 @@ async function overview() {
   };
 }
 
-module.exports = { start, stop, overview, sample, levelOf, _setIo: (io) => { ioRef = io; } };
+module.exports = {
+  noteDrop, start, stop, overview, sample, levelOf, _setIo: (io) => { ioRef = io; } };

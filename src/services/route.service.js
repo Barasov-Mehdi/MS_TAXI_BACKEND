@@ -19,9 +19,10 @@ const MAPBOX_URL = 'https://api.mapbox.com/directions/v5/mapbox';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const CACHE_MAX = 2000;
 const DIR_CACHE_TTL_MS = () => Number(process.env.ROUTE_CACHE_MS || 5 * 60 * 1000);
-const DIR_CACHE_MAX = 1500;
+const { ByteCache, mb } = require('../utils/byteCache');
 const cache = new Map();
-const dirCache = new Map();
+// Tam marşrut cavabı ~10–60 KB: say ilə yox, yaddaşla məhduddur
+const dirCache = new ByteCache({ maxBytes: mb('ROUTE_CACHE_MB', 24) });
 
 const mapboxToken = () => process.env.MAPBOX_TOKEN || process.env.MAPBOX_SERVER_TOKEN || '';
 const osrmUrl = () => String(process.env.OSRM_URL || '').replace(/\/+$/, '');
@@ -250,9 +251,9 @@ async function directions(points, opts = {}) {
   const k4 = points.map((p) => `${Math.round(p.lat * 1e4)},${Math.round(p.lng * 1e4)}`).join('|');
   const key = `${steps ? 's' : 'n'}:${heading == null ? '-' : Math.round(heading / 30)}:${curb ? 'c' : 'u'}:${k4}`;
   const hit = dirCache.get(key);
-  if (hit && Date.now() - hit.at < DIR_CACHE_TTL_MS()) {
+  if (hit) {
     stats.cacheHits += 1;
-    return { ...hit.value, cached: true };
+    return { ...hit, cached: true };
   }
 
   const pending = inflight.get(key);
@@ -323,8 +324,7 @@ async function computeDirections(points, { steps, heading, curb, key }) {
     stats.failures += 1;
     return null;
   }
-  if (dirCache.size >= DIR_CACHE_MAX) dirCache.delete(dirCache.keys().next().value);
-  dirCache.set(key, { value, at: Date.now() });
+  if (DIR_CACHE_TTL_MS() > 0) dirCache.set(key, value, { ttlMs: DIR_CACHE_TTL_MS() });
   return value;
 }
 
