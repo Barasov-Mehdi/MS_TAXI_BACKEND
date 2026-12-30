@@ -129,7 +129,7 @@ router.get('/orders/:id/candidates', async (req, res, next) => {
       q.$or = [{ userId: { $in: users } }, { _id: { $in: vehicles } }];
     }
     const docs = await Driver.find(q)
-      .select('location isOnline connectionLostAt currentOrderId walletBalanceMinor ratingAvg locationUpdatedAt')
+      .select('location isOnline connectionLostAt currentOrderId walletBalanceMinor ratingAvg locationUpdatedAt vehicleClass')
       .limit(400)
       .lean();
     // Canlı konum (Redis): Mongo-dakı konum ~30 san gecikə bilər
@@ -145,6 +145,7 @@ router.get('/orders/:id/candidates', async (req, res, next) => {
           isOnline: !!d.isOnline && !d.connectionLostAt,
           busy: !!d.currentOrderId && String(d.currentOrderId) !== String(order._id),
           walletBalanceMinor: d.walletBalanceMinor,
+          vehicleClass: d.vehicleClass === 'premium' ? 'premium' : 'standard',
           distanceKm: has ? Math.round(cityService.distKm(lat, lng, c[1], c[0]) * 10) / 10 : null,
           locationUpdatedAt: d.locationUpdatedAt,
         };

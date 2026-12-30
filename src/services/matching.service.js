@@ -267,11 +267,12 @@ function trustedForChild(driver, settings) {
 }
 
 /** Köhnə yol: MongoDB coğrafi sorğusu (Redis yoxdursa). */
-function nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fixCutoff }) {
+function nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fixCutoff, premiumOnly = false }) {
   return Driver.find({
     isOnline: true,
     isActive: true,
     isVerified: true,
+    ...(premiumOnly ? { vehicleClass: 'premium' } : {}),
     ...(excludeIds.length ? { _id: { $nin: excludeIds } } : {}),
     $and: [
       // Başqa sifariş təklifi gözləyən (kilidli) sürücülər atlanır
@@ -293,7 +294,7 @@ function nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fi
  * status (onlayn / aktiv / təsdiqli / təklif kilidi). Mongo-da coğrafi sorğu yoxdur. Qaytarılan sənədlərin konum
  * sahələri canlı dəyərlə əvəzlənib (gate yoxlamaları və məsafə təzə koordinatla hesablanır).
  */
-async function nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, now, fixSec, settings }) {
+async function nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, now, fixSec, settings, premiumOnly = false }) {
   const nowMs = now.getTime();
   const staleMs = (settings.driverLocationStaleSeconds || 45) * 1000;
   const exclude = new Set((excludeIds || []).map(String));
@@ -315,6 +316,8 @@ async function nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, no
         isOnline: true,
         isActive: true,
         isVerified: true,
+        // Premium sifariş: süzgəc burada olmalıdır (aşağıda ən yaxın ≤ 70 seçilir, Premium onların arasına düşməyə bilər)
+        ...(premiumOnly ? { vehicleClass: 'premium' } : {}),
         $or: [{ offerLockUntil: null }, { offerLockUntil: { $lte: now } }],
       };
       // İki addım: əvvəl yalnız "boş / məşğul" (kiçik cavab), sonra tam sənəd yalnız seçilən ≤ 70 sürücü üçün.
@@ -345,7 +348,7 @@ async function nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, no
   return fallback || [];
 }
 
-async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false, requiredEquipment = [], dropoff = null, requirePin = false, childMode = false } = {}) {
+async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], relaxed = false, requiredEquipment = [], dropoff = null, requirePin = false, childMode = false, premiumOnly = false } = {}) {
   const settings = await getSettings();
   const maxR = settings.maxDriverRadius || 5000;
   const now = new Date();
@@ -355,14 +358,14 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
   let nearby = null;
   if (live.ready()) {
     try {
-      nearby = await nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, now, fixSec, settings });
+      nearby = await nearbyCandidatesLive(pickupLng, pickupLat, maxR, { excludeIds, now, fixSec, settings, premiumOnly });
     } catch (_) {
       nearby = null; // Redis əlçatan deyil: köhnə yol
     }
   }
   // Redis-də namizəd yoxdursa Mongo ilə də yoxlanılır: Redis yenidən qoşulanda / açılışdan dərhal sonra sürücünün
   // konumu hələ yalnız Mongo-da ola bilər — "sürücü tapılmadı" yalnız hər iki mənbə boş olanda deyilir.
-  if (!nearby || !nearby.length) nearby = await nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fixCutoff });
+  if (!nearby || !nearby.length) nearby = await nearbyCandidatesMongo(pickupLng, pickupLat, maxR, { excludeIds, now, fixCutoff, premiumOnly });
 
   const candidates = [];
   const skipped = [];
@@ -382,6 +385,10 @@ async function findEligibleDrivers(pickupLng, pickupLat, { excludeIds = [], rela
     const radius = effectiveDriverRadius(driver.radiusMeters, settings);
     if (dist > radius) {
       skipped.push({ driverId: String(driver._id), reason: 'OUT_OF_RADIUS', distM: Math.round(dist), radiusM: radius });
+      continue;
+    }
+    if (premiumOnly && driver.vehicleClass !== 'premium') {
+      skipped.push({ driverId: String(driver._id), reason: 'NOT_PREMIUM' });
       continue;
     }
     if (!hasEquipment(driver, requiredEquipment)) {

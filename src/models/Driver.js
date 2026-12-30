@@ -55,6 +55,9 @@ const driverSchema = new mongoose.Schema(
     newsSeenAt: { type: Date, default: null },
     // Avadanlıq: yalnız uyğun sürücüyə həmin seçimli sifariş gəlir (CHILD_SEAT → uşaq oturacağı, PET → heyvan qəbul edir)
     equipment: [{ type: String, enum: ['CHILD_SEAT', 'PET'] }],
+    // Avtomobil sinfi: yalnız admin təyin edir (services/vehicleClass.service.js). Sahə yoxdursa Standart sayılır.
+    // premium → Premium və Standart sifarişlər; standard → yalnız Standart
+    vehicleClass: { type: String, enum: ['standard', 'premium'], default: 'standard' },
     // "Evə gedirəm": yalnız bu nöqtəyə doğru aparan sifarişlər gəlir (gündə məhdud sayda)
     destinationFilter: {
       lat: { type: Number, default: null },
@@ -84,5 +87,10 @@ driverSchema.index({ isOnline: 1, isActive: 1, isVerified: 1 });
 driverSchema.index({ isOnline: 1, locationUpdatedAt: 1 });
 driverSchema.index({ isOnline: 1, locationFixAt: 1 });
 driverSchema.index({ fcmToken: 1 }, { sparse: true });
+// Yalnız Premium sürücülər üçün (partial): Standart sürücülərin yazılarına yük əlavə etmir
+driverSchema.index(
+  { vehicleClass: 1, isOnline: 1, location: '2dsphere' },
+  { name: 'premium_online_location', partialFilterExpression: { vehicleClass: 'premium' } }
+);
 
 module.exports = mongoose.model('Driver', driverSchema);

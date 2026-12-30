@@ -132,6 +132,10 @@ const DEFAULTS = {
   // Sürücünün GPS-i hədəfə bu qədər metr yaxınlaşanda (sifarişsiz evə çatdı) filtr avtomatik sönür
   destinationFilterArriveMeters: 500,
 
+  // ---- Premium sifariş yalnız adminin Premium təyin etdiyi sürücülərə gedir (services/vehicleClass.service.js) ----
+  // false → əvvəlki davranış: bütün siniflər hamıya
+  premiumDispatchEnabled: true,
+
   // ---- AYNA (admin panel → AYNA və vergi): icazə sənədləri tam və təsdiqlənmiş olmayan sürücü onlayn ola bilmir ----
   aynaRequirePermit: false,
 

@@ -18,6 +18,7 @@
 const { Order, OrderStatusHistory, Driver } = require('../models');
 const { OrderStatus } = require('../utils/orderStatus');
 const { getSettings } = require('./settings.service');
+const vehicleClass = require('./vehicleClass.service');
 const matchingService = require('./matching.service');
 const promoService = require('./promo.service');
 const realtime = require('../websocket/emitter');
@@ -140,6 +141,8 @@ function buildOfferPayload(order, { distanceToPickupMeters, etaToPickupSec = nul
     etaToPickupSec: etaToPickupSec == null ? null : Math.round(etaToPickupSec),
     priceMinor: order.pricingSnapshot && order.pricingSnapshot.finalPriceMinor,
     paymentMethod: order.paymentMethod,
+    // Sürücü təklifdə sinfi görür (premium → "Premium" nişanı)
+    vehicleType: order.vehicleType || 'basic',
     note: order.note || '',
     options: order.options || [],
     // Sürücü əvvəlcədən bilsin: "Başlat" üçün sərnişinin PIN-i lazım olacaq
@@ -247,11 +250,13 @@ async function advanceOfferInner(orderId, { reason = 'START', onlyIfDue = false,
     const requirePin = Boolean(order.requirePin) || Boolean(settings.tripPinEnabled);
     // Uşaq rejimi: yalnız yüksək reytinqli, təcrübəli sürücülər
     const childMode = Boolean(order.childMode);
+    // Premium sifariş yalnız adminin Premium təyin etdiyi sürücülərə gedir
+    const premiumOnly = vehicleClass.premiumOnly(order.vehicleType, settings);
     const passes = [];
     for (const excludeIds of rounds) {
       passes.push(
-        { excludeIds, relaxed: false, requiredEquipment, dropoff, requirePin, childMode },
-        { excludeIds, relaxed: true, requiredEquipment, dropoff, requirePin, childMode }
+        { excludeIds, relaxed: false, requiredEquipment, dropoff, requirePin, childMode, premiumOnly },
+        { excludeIds, relaxed: true, requiredEquipment, dropoff, requirePin, childMode, premiumOnly }
       );
     }
     for (const pass of passes) {

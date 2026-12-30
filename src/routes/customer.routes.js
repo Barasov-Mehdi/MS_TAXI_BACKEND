@@ -28,6 +28,7 @@ const referralService = require('../services/referral.service');
 const routeChange = require('../services/routeChange.service');
 const feesService = require('../services/fees.service');
 const { getSettings } = require('../services/settings.service');
+const vehicleClassService = require('../services/vehicleClass.service');
 const { isActive, isOngoing } = require('../utils/orderStatus');
 const { tripPoint, assertDistinctLegs } = require('../utils/tripPoints');
 const rateLimit = require('express-rate-limit');
@@ -311,6 +312,12 @@ router.post('/orders/quote', quoteLimiter, async (req, res, next) => {
         surgeMultiplier: q.surgeMultiplier,
         demandMultiplier: q.demandMultiplier,
       };
+    }
+    // Yaxınlıqda boş Premium avtomobil yoxdursa tətbiq Premium-u seçilməz göstərir (köhnə tətbiqlər bu sahəni nəzərə almır)
+    const premiumKeys = Object.keys(quotes).filter((t) => pricingService.normalizeVehicleType(t) === 'premium');
+    if (premiumKeys.length) {
+      const available = await vehicleClassService.premiumAvailable(pickup.lat, pickup.lng);
+      premiumKeys.forEach((t) => { quotes[t].available = available; });
     }
 
     // Promo kod: hər sinif üçün endirimli qiymət (sifariş yaradılanda eyni qayda tətbiq olunur)

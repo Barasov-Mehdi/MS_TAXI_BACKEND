@@ -590,6 +590,7 @@ async function saveVehicle(req, res, next) {
     const data = { ...req.body, plateNumber: req.body.plateNumber.replace(/[\s]+/g, '').toUpperCase() };
     let vehicle = req.driver.vehicleId ? await Vehicle.findById(req.driver.vehicleId) : null;
     const created = !vehicle;
+    const before = vehicle ? { make: vehicle.make, model: vehicle.model, year: vehicle.year || null, plateNumber: vehicle.plateNumber } : null;
     try {
       if (vehicle) {
         vehicle.set(data);
@@ -602,6 +603,14 @@ async function saveVehicle(req, res, next) {
     } catch (e) {
       if (e && e.code === 11000) throw new AppError('PLATE_TAKEN', 'Bu nömrə nişanı artıq qeydiyyatdadır', 409);
       throw e;
+    }
+    // Premium admin tərəfindən KONKRET avtomobilə verilir: sürücü avtomobili dəyişsə sinif Standart olur, admin yenidən baxır
+    const changed = before && ['make', 'model', 'year', 'plateNumber'].some((k) => String(before[k] || '') !== String(vehicle[k] || ''));
+    if (changed && req.driver.vehicleClass === 'premium') {
+      req.driver.vehicleClass = 'standard';
+      await req.driver.save();
+      require('../services/push.service').notifyAccount(req.driver._id, 'standard').catch(() => {});
+      adminFeed.driverChanged(req.driver._id, 'updated');
     }
     ok(res, { vehicle }, {}, created ? 201 : 200);
   } catch (e) { next(e); }

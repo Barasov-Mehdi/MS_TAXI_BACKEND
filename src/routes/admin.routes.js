@@ -11,6 +11,7 @@ const orderService = require('../services/order.service');
 const { isActive } = require('../utils/orderStatus');
 const walletService = require('../services/wallet.service');
 const pushService = require('../services/push.service');
+const vehicleClassService = require('../services/vehicleClass.service');
 const dispatchService = require('../services/dispatch.service');
 const supportService = require('../services/support.service');
 const customerSupportService = require('../services/customerSupport.service');
@@ -348,6 +349,9 @@ router.get('/drivers', async (req, res, next) => {
     if (st === 'pending') Object.assign(q, { isVerified: false, isActive: true });
     if (st === 'active') Object.assign(q, { isVerified: true, isActive: true });
     if (st === 'blocked') q.isActive = false;
+    // Avtomobil sinfi: premium | standard (sahəsi olmayan köhnə sürücülər Standart sayılır)
+    if (req.query.vehicleClass === 'premium') q.vehicleClass = 'premium';
+    if (req.query.vehicleClass === 'standard') q.vehicleClass = { $ne: 'premium' };
     // Bağlantısı itmiş sürücü (services/driverPresence) "onlayn" sayılmır: sifariş ala bilmir
     if (st === 'online' || req.query.online === '1') Object.assign(q, { isOnline: true, connectionLostAt: null });
     if (st === 'reconnecting') Object.assign(q, { isOnline: true, connectionLostAt: { $ne: null } });
@@ -437,6 +441,16 @@ router.patch('/drivers/:id', async (req, res, next) => {
     for (const key of ALLOWED) {
       if (req.body[key] !== undefined) driver[key] = req.body[key];
     }
+    // Avtomobil sinfi (Standart / Premium): Premium üçün avtomobil məlumatı olmalıdır
+    if (req.body.vehicleClass !== undefined) {
+      if (!vehicleClassService.CLASSES.includes(req.body.vehicleClass)) {
+        throw new AppError('VALIDATION_ERROR', 'Sinif yalnız Standart və ya Premium ola bilər', 400);
+      }
+      if (req.body.vehicleClass === 'premium' && !driver.vehicleId && !(await Vehicle.exists({ driverId: driver._id }))) {
+        throw new AppError('VEHICLE_REQUIRED', 'Əvvəlcə avtomobil məlumatlarını əlavə edin', 409);
+      }
+      driver.vehicleClass = req.body.vehicleClass;
+    }
     // Şəhəri yalnız baş admin dəyişə bilər (regional admin sürücünü başqa ofisə "ötürə" bilməz)
     if (req.body.cityId !== undefined) {
       if (!scopeOf(req).isSuper) throw new AppError('FORBIDDEN', 'Şəhəri yalnız baş admin dəyişə bilər', 403);
@@ -458,8 +472,13 @@ router.patch('/drivers/:id', async (req, res, next) => {
     adminFeed.driverChanged(driver._id, old.isActive !== driver.isActive ? (driver.isActive ? 'unblocked' : 'blocked') : old.isVerified !== driver.isVerified ? (driver.isVerified ? 'verified' : 'unverified') : 'updated');
     // Hesab statusu dəyişibsə sürücüyə bildiriş (təsdiq / deaktiv)
     if (old.isVerified !== driver.isVerified) {
-      pushService.notifyAccount(driver._id, driver.isVerified ? 'verified' : 'unverified').catch(() => {});
+      pushService.notifyAccount(driver._id, driver.isVerified ? 'verified' : 'unverified', { premium: vehicleClassService.classOf(driver) === 'premium' }).catch(() => {});
     }
+    const oldClass = vehicleClassService.classOf(old);
+    const newClass = vehicleClassService.classOf(driver);
+    // Təsdiqlə birlikdə təyin olunubsa bir bildiriş gedir (sinif həmin mətndədir)
+    const justVerified = !old.isVerified && driver.isVerified;
+    if (oldClass !== newClass && !justVerified) pushService.notifyAccount(driver._id, newClass).catch(() => {});
     if (old.isActive !== driver.isActive) {
       pushService.notifyAccount(driver._id, driver.isActive ? 'activated' : 'blocked').catch(() => {});
     }

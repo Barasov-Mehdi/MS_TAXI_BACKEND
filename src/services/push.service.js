@@ -652,18 +652,22 @@ function notifyBalanceChange(driverId, { amountMinor, balanceMinor, kind }) {
 }
 
 /** Hesab statusu: təsdiqləndi / təsdiq götürüldü / bloklandı / aktivləşdirildi. */
-function notifyAccount(driverId, kind) {
+function notifyAccount(driverId, kind, { premium = false } = {}) {
   const map = {
-    verified: ['Hesabınız təsdiqləndi', 'Artıq onlayn olub sifariş qəbul edə bilərsiniz.'],
+    verified: ['Hesabınız təsdiqləndi', premium
+      ? 'Avtomobiliniz Premium sinfə qəbul edildi. Onlayn olub həm Premium, həm Standart sifariş ala bilərsiniz.'
+      : 'Artıq onlayn olub sifariş qəbul edə bilərsiniz.'],
     unverified: ['Hesab təsdiqi götürüldü', 'Administrator hesabınızın təsdiqini götürdü. Əlavə məlumat üçün idarə ilə əlaqə saxlayın.'],
     blocked: ['Hesabınız bloklandı', 'Administrator hesabınızı bloklayıb. Ətraflı məlumat üçün ofislə əlaqə saxlayın.'],
+    premium: ['Premium sinif aktivdir', 'Avtomobiliniz Premium sinfə keçirildi. İndi həm Premium, həm Standart sifarişlər alacaqsınız.'],
+    standard: ['Sinif: Standart', 'Avtomobilinizin sinfi Standart olaraq təyin edildi. Sizə Standart sifarişlər gələcək.'],
     activated: ['Blok qaldırıldı', 'Hesabınız yenidən aktivdir. İndi onlayn olub sifariş qəbul edə bilərsiniz.'],
   };
   const t = map[kind];
   if (!t) return Promise.resolve(false);
   // Tətbiq açıqdırsa ekranda dərhal göstərilsin (push gecikə və ya söndürülə bilər)
   try {
-    require('../websocket/emitter').toDriver(driverId, 'account_status', { kind, title: t[0], body: t[1] });
+    require('../websocket/emitter').toDriver(driverId, 'account_status', { kind, title: t[0], body: t[1], ...(premium ? { premium: true } : {}) });
   } catch (_) { /* bildiriş əsas işi pozmasın */ }
   return sendNotification(driverId, {
     title: t[0],
@@ -747,6 +751,7 @@ function sendOffer(driverId, payload) {
         }))
       ),
       paymentMethod: str(payload.paymentMethod),
+      vehicleType: str(payload.vehicleType),
       note: str(payload.note).slice(0, 200),
       options: (payload.options || []).join(','),
       queued: payload.queued ? '1' : '0',
