@@ -82,10 +82,12 @@ function toClient(p, distanceM, score, extra = {}) {
  * Bütün ölkədə rank-ı ən yüksək CANDIDATES yer. Evlərin rank-ı 0-dır və bazanın çoxu evdir ("küç" 250 min evə uyğun gəlir):
  * hamısını oxuyub sıralamaq əvəzinə əvvəl rank > 0 olanlar sıralanır, yer qalarsa evlər sıralamasız əlavə olunur (nəticə eynidir).
  */
+// Ünvan axtarışı ehtiyat serverdən (secondary) oxunur: ünvanlar nadir dəyişir, sifariş yazan əsas serverin CPU-su boş qalır
+const FAR = 'secondaryPreferred';
 async function topRanked(filter, fields) {
-  const top = await KnownPlace.find({ ...filter, rank: { $gt: 0 } }).select(fields).sort({ rank: -1 }).limit(CANDIDATES).lean();
+  const top = await KnownPlace.find({ ...filter, rank: { $gt: 0 } }).select(fields).sort({ rank: -1 }).limit(CANDIDATES).read(FAR).lean();
   if (top.length >= CANDIDATES) return top;
-  const rest = await KnownPlace.find({ ...filter, rank: { $not: { $gt: 0 } } }).select(fields).limit(CANDIDATES - top.length).lean();
+  const rest = await KnownPlace.find({ ...filter, rank: { $not: { $gt: 0 } } }).select(fields).limit(CANDIDATES - top.length).read(FAR).lean();
   return top.concat(rest);
 }
 
@@ -114,7 +116,7 @@ async function search(query, near, { limit = 10, kinds = null } = {}) {
       })
         .select(fields)
         .limit(CANDIDATES)
-        .lean()
+        .read(FAR).lean()
     );
   }
   const lists = await Promise.all(jobs);
@@ -373,7 +375,7 @@ async function nearestStreetLine(pt) {
       },
       { $limit: 1 },
       { $project: { name: 1, address: 1, distanceM: 1 } },
-    ]);
+    ]).read(FAR);
     return rows[0] ? { ...rows[0], kind: 'street' } : null;
   } catch {
     return null; // xətlər import olunmayıb — köhnə üsul işləyir
@@ -426,7 +428,7 @@ async function reverse(pt) {
     },
     { $limit: 30 },
     { $project: { name: 1, address: 1, kind: 1, distanceM: 1 } },
-  ]);
+  ]).read(FAR);
   const asResult = (hit) => ({
     label: hit.name,
     address: [hit.name, hit.address].filter(Boolean).join(', '),

@@ -207,6 +207,8 @@ function openWatch() {
 }
 function startWatch() {
   if (process.env.SETTINGS_WATCH === 'off' || !watchStopped) return;
+  // Çox serverdə ayar dəyişikliyi paylaşılan axınla gəlir (hotCache → changeRelay): əlavə axın açılmır
+  if (process.env.HOT_CACHE !== 'off' && require('./changeRelay.service').wanted()) return;
   watchStopped = false;
   openWatch();
 }

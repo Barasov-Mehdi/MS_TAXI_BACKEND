@@ -248,9 +248,9 @@ async function updateDriverLocationMongo(driver, fix) {
  * bu intervalda bir Driver.bulkWrite ilə yazılır (eyni sürücünün sonrakı yazısı əvvəlkini əvəz edir).
  * 100 000 onlayn sürücüdə 30 san-dən bir yazı ≈ saniyədə 3 300 ayrıca updateOne; toplu rejimdə ≈ saniyədə bir neçə
  * bulkWrite. Konum həmişə Redis-də canlıdır; Mongo yalnız admin / offline sweep / ehtiyat üçündür.
- * Default 0 (söndürülü): əvvəlki davranış.
+ * Default 1 san (yük testi, 30.12.2026: konum yazıları Mongo əməliyyatlarının böyük hissəsi idi). 0 = hər konum ayrıca yazılır.
  */
-const PERSIST_BATCH_MS = Number(process.env.LOCATION_PERSIST_BATCH_MS || 0);
+const PERSIST_BATCH_MS = Number(process.env.LOCATION_PERSIST_BATCH_MS || (process.env.NODE_ENV === 'test' ? 0 : 1000));
 const PERSIST_BATCH_MAX = 1000;
 const persistQueue = new Map(); // driverId -> { set, nowMs }
 let persistTimer = null;

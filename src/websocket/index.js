@@ -39,6 +39,10 @@ async function redisMajorVersion(client) {
   }
 }
 
+let subClient = null; // adapterin abunə bağlantısı (changeRelay də bunu işlədir)
+let adapterReady = Promise.resolve(false);
+const subscriber = async () => { await adapterReady; return subClient; };
+
 async function attachRedisAdapter(io) {
   // Ayrıca REDIS_SOCKET_URL verilibsə adapter həmin Redis-i işlədir (pub/sub yükü əsas Redis-dən ayrılır)
   const url = require('../utils/redis').urlFor('socket');
@@ -70,6 +74,7 @@ async function attachRedisAdapter(io) {
       io.adapter(createAdapter(pub, sub));
       console.log('[ws] Redis adapter aktivdir (çox instansiya rejimi)');
     }
+    subClient = sub;
     return true;
   } catch (e) {
     console.error('[ws] Redis adapter qoşulmadı, tək instansiya rejimi:', e && e.message);
@@ -366,9 +371,9 @@ function attachWebsocket(httpServer) {
     }
   });
 
-  attachRedisAdapter(io).catch(() => {});
+  adapterReady = attachRedisAdapter(io).catch(() => false);
   nearbyPush.start(io);
   return io;
 }
 
-module.exports = { attachWebsocket, attachRedisAdapter };
+module.exports = { attachWebsocket, attachRedisAdapter, subscriber };

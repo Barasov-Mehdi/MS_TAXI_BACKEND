@@ -10,6 +10,8 @@
  * sürücünün sifarişi / onlayn vəziyyəti / şəhəri və ya sifarişin statusu / təyinatı hansı koddan dəyişirsə
  * dəyişsin, bütün instansiyalar dəyişikliyi dərhal (adətən < 100 ms) görür və keşdən silir.
  *
+ * Bir neçə serverdə axını yalnız bir proses açır və Redis ilə paylaşır (bax changeRelay.service.js).
+ *
  * Təhlükəsizlik:
  *  - Dəyişiklik axını qoşulmayıbsa / qopubsa keş SÖNÜLÜR və hər şey əvvəlki kimi birbaşa Mongo-dan oxunur.
  *  - Sürücü keşi yalnız canlı konum Redis-dədirsə istifadə olunur (köhnə rejimdə konum sahələri Mongo-dan təzə lazımdır).
@@ -17,6 +19,7 @@
  *  - Hər qeydin maksimum ömrü var (sürücü ~5 dəq, sifariş 10 san) — ehtiyat tədbiri.
  */
 const live = require('./liveLocation.service');
+const changeRelay = require('./changeRelay.service');
 
 // Ləğvetmə dəyişiklik axını ilə dərhal olur; ömür yalnız ehtiyat üçündür. ±20% səpələnir ki, eyni anda dolan
 // qeydlər eyni anda köhnəlib Mongo-ya birdən yük verməsin (yük testində 60 san-də bir "dalğa" görünürdü).
@@ -42,8 +45,11 @@ const stats = { driverHits: 0, driverMisses: 0, orderHits: 0, orderMisses: 0, in
 
 const models = () => require('../models');
 
+let relay = null; // çox server: axın paylaşılır
+let cleared = 0; // keşin neçə dəfə tam silindiyi
+
 function enabled() {
-  return streamsReady && process.env.HOT_CACHE !== 'off';
+  return (relay ? relay.fresh() : streamsReady) && process.env.HOT_CACHE !== 'off';
 }
 
 function trim(map) {
@@ -82,6 +88,7 @@ function invalidateOrder(orderId) {
 }
 
 function clearAll() {
+  cleared += 1; // bu anda gedən oxumalar da keşə yazılmasın
   driverByUser.clear();
   userByDriver.clear();
   orderInfo.clear();
@@ -103,11 +110,12 @@ async function driverForLocation(userId) {
   }
   stats.driverMisses += 1;
   const t0 = Date.now();
+  const gen = cleared;
   const doc = await Driver.findOne({ userId }).select(DRIVER_FIELDS).lean();
   if (useCache && doc) {
     const id = String(doc._id);
     // Oxuma vaxtı ləğvetmə gəlibsə, bu dəyər köhnə ola bilər: keşə yazılmır
-    if (!((driverInvalidatedAt.get(id) || 0) >= t0)) {
+    if (!((driverInvalidatedAt.get(id) || 0) >= t0) && cleared === gen) {
       trim(driverByUser);
       driverByUser.set(key, { at: Date.now(), ttl: DRIVER_TTL_MS * (0.8 + Math.random() * 0.4), doc });
       userByDriver.set(id, key);
@@ -130,8 +138,9 @@ async function orderForLocation(orderId) {
   }
   stats.orderMisses += 1;
   const t0 = Date.now();
+  const gen = cleared;
   const info = await Order.findById(orderId).select('customerId driverId status destination').lean();
-  if (useCache && info && !((orderInvalidatedAt.get(key) || 0) >= t0)) {
+  if (useCache && info && !((orderInvalidatedAt.get(key) || 0) >= t0) && cleared === gen) {
     trim(orderInfo);
     orderInfo.set(key, { at: Date.now(), info });
   }
@@ -226,10 +235,54 @@ function logStats() {
   stats.driverHits = 0; stats.driverMisses = 0; stats.orderHits = 0; stats.orderMisses = 0; stats.invalidations = 0;
 }
 
+/** Lider üçün: sürücü, sifariş və ayar axınlarını açır; hamısı hazır olanda onReady. Bağlayan funksiya qaytarır. */
+function openShared({ onReady, onError, onDriver, onOrder, onSettings }) {
+  const { Driver, Order, SystemSetting } = models();
+  let closed = false;
+  const list = [];
+  const close = () => {
+    closed = true;
+    list.forEach((s) => {
+      try {
+        s.removeAllListeners();
+        s.on('error', () => {});
+        s.close();
+      } catch (_) { /* artıq bağlıdır */ }
+    });
+  };
+  const fail = (e) => { if (!closed) onError(e); };
+  try {
+    let opened = 0;
+    const add = (stream, onChange) => {
+      list.push(stream);
+      stream.on('change', onChange);
+      stream.on('error', fail);
+      stream.on('close', () => fail(new Error('closed')));
+      stream.once('resumeTokenChanged', () => { opened += 1; if (opened === 3 && !closed) onReady(); });
+    };
+    add(Driver.watch(watchPipeline(DRIVER_WATCH)), (ev) => ev && ev.documentKey && onDriver(ev.documentKey._id));
+    add(Order.watch(watchPipeline(ORDER_WATCH)), (ev) => ev && ev.documentKey && onOrder(ev.documentKey._id));
+    add(SystemSetting.watch([], {}), () => onSettings());
+  } catch (e) {
+    setImmediate(() => fail(e));
+  }
+  return close;
+}
+
 function start() {
   if (process.env.HOT_CACHE === 'off') return;
   stopped = false;
-  openStreams();
+  if (changeRelay.wanted()) {
+    const settings = require('./settings.service');
+    relay = changeRelay.create({
+      open: openShared,
+      onDriver: invalidateDriver,
+      onOrder: invalidateOrder,
+      onSettings: () => settings.invalidateSettingsCache(),
+      onReset: () => { clearAll(); settings.invalidateSettingsCache(); },
+    });
+    relay.start().catch((e) => console.error('[relay] başlamadı', e && e.message));
+  } else openStreams();
   if (!statsTimer) {
     statsTimer = setInterval(logStats, Number(process.env.HOT_CACHE_LOG_MS || 60_000));
     if (statsTimer.unref) statsTimer.unref();
@@ -242,6 +295,8 @@ function stop() {
   statsTimer = null;
   if (restartTimer) clearTimeout(restartTimer);
   restartTimer = null;
+  if (relay) relay.stop();
+  relay = null;
   closeStreams();
   clearAll();
 }
