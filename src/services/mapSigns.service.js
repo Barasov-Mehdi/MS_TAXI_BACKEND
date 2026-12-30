@@ -159,11 +159,11 @@ async function versions(keys) {
 const MAX_BUILDS = 3;
 let building = 0;
 const queue = [];
-async function buildQueued(x, y) {
+async function inQueue(job) {
   if (building >= MAX_BUILDS) await new Promise((go) => { queue.push(go); });
   else building += 1;
   try {
-    return await build(x, y);
+    return await job();
   } finally {
     const next = queue.shift(); // yer növbətiyə keçir: say dəyişmir
     if (next) next();
@@ -174,26 +174,32 @@ async function buildQueued(x, y) {
 // ---------------------------------------------------------------- serverlər arası hazır kvadrat (Redis)
 // Yük testi (30.12.2026): deploy-dan sonra bütün serverlər eyni kvadratları eyni anda bazadan qururdu və radarlar gec gəlirdi.
 const SHARE = process.env.MAP_SIGNS_SHARE !== 'off';
-const SHARE_MAX = 80_000; // bir kvadratın Redis-dəki ən böyük ölçüsü (simvol)
+const SHARE_MAX = 600_000; // bir kvadratın Redis-dəki ən böyük ölçüsü (simvol)
 const LOCK_MS = 4000;
+const WAITS = 8; // başqa server qurursa ən çox 8 × 150 ms gözlənilir, sonra özü qurur
+const WAIT_MS = 150;
 const shareKey = (key) => `map-signs:t:${key}`;
-let room = { at: 0, ok: false };
+let room = { at: 0, ok: Promise.resolve(false) };
 
 /** Redis-də yer varmı (≤ 60 %): kiçik paketdə nişanlar sifariş məlumatının yerini tutmasın. */
-async function hasRoom(c) {
-  if (Date.now() - room.at < 60_000) return room.ok;
-  room = { at: Date.now(), ok: room.ok };
-  const info = String(await c.sendCommand(['INFO', 'memory']));
-  const n = (k) => Number((new RegExp(`^${k}:(\\d+)`, 'm').exec(info) || [])[1] || 0);
-  room.ok = !n('maxmemory') || n('used_memory') < n('maxmemory') * 0.6;
+function hasRoom(c) {
+  if (Date.now() - room.at >= 60_000) {
+    room = {
+      at: Date.now(),
+      ok: (async () => {
+        const info = String(await c.sendCommand(['INFO', 'memory']));
+        const n = (k) => Number((new RegExp(`^${k}:(\\d+)`, 'm').exec(info) || [])[1] || 0);
+        return !n('maxmemory') || n('used_memory') < n('maxmemory') * 0.6;
+      })().catch(() => false),
+    };
+  }
   return room.ok;
 }
 
 const side = (p) => ({ e: p.e, z: p.seg.z.toString('base64'), c: p.seg.crc, l: p.seg.len });
 const unside = (p) => ({ e: p.e, seg: { z: Buffer.from(p.z, 'base64'), crc: p.c, len: p.l } });
 
-async function fromShared(c, key, ver) {
-  const raw = await c.get(shareKey(key));
+function openShared(raw, ver) {
   if (!raw) return null;
   const s = JSON.parse(raw);
   const now = Date.now();
@@ -204,47 +210,65 @@ async function fromShared(c, key, ver) {
   return { customer, driver, until: s.u === null ? Infinity : s.u, bytes: customer.seg.z.length + driver.seg.z.length + 1000, builtAt: s.at };
 }
 
-/** Kvadratı başqa serverdən hazır alır; yoxdursa bir server qurur, qalanları qısa müddət onu gözləyir. */
-async function buildShared(key, x, y, ver) {
-  const c = SHARE && ver !== null ? redis.getClient() : null;
-  let lock = false;
-  if (c && c.isReady) {
-    try {
-      for (let i = 0; i < 10; i += 1) {
-        // eslint-disable-next-line no-await-in-loop
-        const ready = await fromShared(c, key, ver);
-        if (ready) return ready;
-        // eslint-disable-next-line no-await-in-loop
-        if (!i) lock = (await c.set(`${shareKey(key)}:l`, '1', { NX: true, PX: LOCK_MS })) === 'OK';
-        if (lock) break;
-        // eslint-disable-next-line no-await-in-loop
-        await new Promise((r) => { setTimeout(r, 150); });
-      }
-    } catch (_) { /* Redis cavab vermir: özü qurur */ }
+/** Kvadratların hazır halı bir sorğu ilə; olmayan (və ya Redis cavab verməyəndə hamısı) null. */
+async function fromShared(c, list) {
+  try {
+    const raw = await c.mGet(list.map((t) => shareKey(t.key)));
+    return list.map((t, i) => openShared(raw[i], t.ver));
+  } catch (_) {
+    return list.map(() => null);
   }
-  const builtAt = Date.now(); // versiya bundan ƏVVƏL oxunub
-  const b = await buildQueued(x, y);
-  if (c && c.isReady) {
-    (async () => {
-      const s = JSON.stringify({ v: ver, at: builtAt, u: Number.isFinite(b.until) ? b.until : null, c: side(b.customer), d: side(b.driver) });
-      if (s.length <= SHARE_MAX && await hasRoom(c)) await c.set(shareKey(key), s, { PX: HARD_MS });
-      if (lock) await c.del(`${shareKey(key)}:l`);
-    })().catch(() => {});
-  }
-  return { ...b, builtAt };
 }
 
-function load(key, x, y, ver) {
-  const id = `${key}|${ver}`;
-  if (!inflight.has(id)) {
-    inflight.set(id, buildShared(key, x, y, ver).then(({ builtAt, ...b }) => {
-      const at = Date.now();
-      const v = { ...b, ver, loadedAt: builtAt, checkedAt: at, hard: HARD_MS * (0.8 + Math.random() * 0.4) };
-      put(key, v);
-      return v;
-    }).finally(() => inflight.delete(id)));
+/**
+ * Kvadratı bütün serverlər arasında BİR server qurur. Kilid növbəyə girəndə yox, qurmağa başlayanda götürülür: növbə uzun olanda
+ * kilidin müddəti növbədə bitirdi və hər server eyni kvadratı yenə özü qururdu (yük testi 30.12.2026, 8 server).
+ */
+async function buildOnce(t) {
+  const c = SHARE && t.ver !== null ? redis.getClient() : null;
+  for (let i = 0; ; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const r = await inQueue(async () => {
+      let lock = false;
+      if (c && c.isReady) {
+        const [ready] = await fromShared(c, [t]); // növbədə gözləyərkən başqa server qurmuş ola bilər
+        if (ready) return ready;
+        try { lock = (await c.set(`${shareKey(t.key)}:l`, '1', { NX: true, PX: LOCK_MS })) === 'OK'; } catch (_) { lock = true; }
+        if (!lock && i < WAITS) return null; // başqa server indi qurur: növbədəki yeri tutmadan gözləyir
+      }
+      const builtAt = Date.now(); // versiya bundan ƏVVƏL oxunub
+      const b = await build(t.x, t.y);
+      if (c && c.isReady) {
+        (async () => {
+          const s = JSON.stringify({ v: t.ver, at: builtAt, u: Number.isFinite(b.until) ? b.until : null, c: side(b.customer), d: side(b.driver) });
+          if (s.length <= SHARE_MAX && await hasRoom(c)) await c.set(shareKey(t.key), s, { PX: HARD_MS });
+          if (lock) await c.del(`${shareKey(t.key)}:l`);
+        })().catch(() => {});
+      }
+      return { ...b, builtAt };
+    });
+    if (r) return r;
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((go) => { setTimeout(go, WAIT_MS); });
   }
-  return inflight.get(id);
+}
+
+/** Yaddaşda olmayan kvadratlar: əvvəl hazırı (hamısı bir sorğu ilə), olmayanı qurulur. Eyni kvadratı eyni anda bir iş yükləyir. */
+function loadAll(list) {
+  const fresh = list.filter((t) => !inflight.has(`${t.key}|${t.ver}`));
+  if (fresh.length) {
+    const c = SHARE && fresh[0].ver !== null ? redis.getClient() : null;
+    const ready = c && c.isReady ? fromShared(c, fresh) : Promise.resolve([]);
+    fresh.forEach((t, i) => {
+      const id = `${t.key}|${t.ver}`;
+      inflight.set(id, ready.then((r) => r[i] || buildOnce(t)).then(({ builtAt, ...b }) => {
+        const v = { ...b, ver: t.ver, loadedAt: builtAt, checkedAt: Date.now(), hard: HARD_MS * (0.8 + Math.random() * 0.4) };
+        put(t.key, v);
+        return v;
+      }).finally(() => inflight.delete(id)));
+    });
+  }
+  return Promise.all(list.map((t) => inflight.get(`${t.key}|${t.ver}`)));
 }
 
 /** Kvadratların hazır cavabı: [{ key, etag, customer, driver }] */
@@ -263,16 +287,16 @@ async function getTiles(list) {
   }
   if (check.length) {
     const vers = await versions(check.map((t) => t.key));
-    await Promise.all(check.map(async (t, i) => {
+    const missing = [];
+    check.forEach((t, i) => {
       const c = cache.get(t.key);
       const ver = vers ? vers[i] : null;
       if (c && ver !== null && c.ver === ver && now < c.until && now - c.loadedAt < c.hard) {
         c.checkedAt = now;
         out.set(t.key, c);
-      } else {
-        out.set(t.key, await load(t.key, t.x, t.y, ver));
-      }
-    }));
+      } else missing.push({ key: t.key, x: t.x, y: t.y, ver });
+    });
+    if (missing.length) (await loadAll(missing)).forEach((v, i) => out.set(missing[i].key, v));
   }
   // LRU: istifadə olunan sona keçir
   out.forEach((v, k) => {
@@ -353,7 +377,7 @@ module.exports = {
     cache.clear();
     bytes = 0;
     inflight.clear();
-    room = { at: 0, ok: false };
+    room = { at: 0, ok: Promise.resolve(false) };
     clearTimeout(timer);
     timer = null;
     pending = new Set();
