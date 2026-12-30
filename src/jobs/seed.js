@@ -30,6 +30,7 @@ async function run() {
   for (const p of plans) {
     const has = await PricingRule.findOne({
       active: true,
+      cityId: null,
       ...(p.vehicleType === 'basic'
         ? { $or: [{ vehicleType: 'basic' }, { vehicleType: { $exists: false } }] }
         : { vehicleType: p.vehicleType }),

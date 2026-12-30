@@ -41,33 +41,46 @@ const STRAIGHT_LINE_FACTOR = 1.3;
 // Şəhər + magistral üçün orta sürətin real yuxarı həddi (müddət yoxlaması)
 const MAX_PLAUSIBLE_SPEED_KMH = 100;
 
+const vehicleFilter = (vt) => (vt === 'basic' ? { $or: [{ vehicleType: 'basic' }, { vehicleType: { $exists: false } }] } : { vehicleType: vt });
+
 /**
- * Nəqliyyat sinfi üçün aktiv tarif. Həmin sinif üçün qayda yoxdursa 'basic',
- * o da yoxdursa istənilən aktiv qayda istifadə olunur.
+ * Aktiv tarif. Sıra:
+ *   1) götürmə nöqtəsinin bölgəsi (cityId) + sinif   2) ümumi tarif (cityId = null) + sinif
+ *   3) sinfin tarifi heç yoxdursa: bölgənin, sonra ümumi 'basic'   4) istənilən ümumi tarif
+ * Köhnə "city" sinfi bölgədə Standart kimi hesablanır. BAŞQA bölgənin tarifi heç vaxt götürülmür.
  */
-async function loadActiveRule(vehicleType) {
+async function loadActiveRule(vehicleType, cityId = null) {
   const latest = (filter) => PricingRule.findOne({ active: true, ...filter }).sort({ updatedAt: -1 });
-  let rule = await latest(vehicleType === 'basic'
-    ? { $or: [{ vehicleType: 'basic' }, { vehicleType: { $exists: false } }] }
-    : { vehicleType });
-  if (!rule && vehicleType !== 'basic') {
-    rule = await latest({ $or: [{ vehicleType: 'basic' }, { vehicleType: { $exists: false } }] });
+  const steps = [];
+  if (cityId) steps.push({ cityId, ...vehicleFilter(vehicleType) });
+  if (cityId && vehicleType === 'city') steps.push({ cityId, ...vehicleFilter('basic') });
+  steps.push({ cityId: null, ...vehicleFilter(vehicleType) }); // null: sahəsi olmayan köhnə tariflər də uyğun gəlir
+  if (vehicleType !== 'basic') {
+    if (cityId) steps.push({ cityId, ...vehicleFilter('basic') });
+    steps.push({ cityId: null, ...vehicleFilter('basic') });
   }
-  if (!rule) rule = await latest({});
-  return rule;
+  steps.push({ cityId: null });
+  for (const f of steps) {
+    // eslint-disable-next-line no-await-in-loop
+    const rule = await latest(f);
+    if (rule) return rule;
+  }
+  return null;
 }
 
 // Tarif hər qiymət sorğusunda / sifarişdə bazadan oxunurdu (sifariş başına 2 dəfə). Qısa keş: admin tarifi dəyişəndə
 // bu prosesdə dərhal silinir, digər serverlərdə ən gec PRICING_CACHE_MS sonra yenilənir (ayarlar keşi kimi).
 const PRICING_CACHE_MS = Number(process.env.PRICING_CACHE_MS || 5000);
-const ruleCache = new Map(); // vehicleType -> { at, promise }
-async function getActiveRule(vehicleType = 'basic') {
-  if (!(PRICING_CACHE_MS > 0)) return loadActiveRule(vehicleType);
-  const hit = ruleCache.get(vehicleType);
+const ruleCache = new Map(); // "cityId|vehicleType" -> { at, promise }
+async function getActiveRule(vehicleType = 'basic', cityId = null) {
+  const city = cityId ? String(cityId) : null;
+  if (!(PRICING_CACHE_MS > 0)) return loadActiveRule(vehicleType, city);
+  const key = `${city || ''}|${vehicleType}`;
+  const hit = ruleCache.get(key);
   if (hit && Date.now() - hit.at < PRICING_CACHE_MS) return hit.promise;
-  const promise = loadActiveRule(vehicleType);
-  ruleCache.set(vehicleType, { at: Date.now(), promise });
-  promise.catch(() => ruleCache.delete(vehicleType));
+  const promise = loadActiveRule(vehicleType, city);
+  ruleCache.set(key, { at: Date.now(), promise });
+  promise.catch(() => ruleCache.delete(key));
   return promise;
 }
 
@@ -223,8 +236,9 @@ async function calculateTripPrice({
   vehicleType = 'basic',
   promoDiscountMinor = 0,
   demandMultiplier = 1,
+  cityId = null,
 }) {
-  const rule = await getActiveRule(vehicleType);
+  const rule = await getActiveRule(vehicleType, cityId);
   if (!rule) {
     const err = new Error('No active pricing rule');
     err.code = 'PRICING_NOT_CONFIGURED';

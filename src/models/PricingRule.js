@@ -8,6 +8,8 @@ module.exports = mongoose.model(
     version: { type: Number, default: 1 },
     // basic | city | premium: hər nəqliyyat sinfi üçün ayrı tarif (admin paneldən dəyişir)
     vehicleType: { type: String, default: 'basic', index: true },
+    // Bölgə tarifi (City). null = ümumi tarif: öz tarifi olmayan bütün bölgələrdə işləyir
+    cityId: { type: mongoose.Schema.Types.ObjectId, ref: 'City', default: null, index: true },
     baseFareMinor: { type: Number, default: 0 },
     stopFeeMinor: { type: Number, default: 0 },
     perKmMinor: { type: Number, default: 0 },

@@ -26,7 +26,7 @@ const FEE_STATUSES = new Set([
 async function ruleFor(order) {
   try {
     const pricing = require('./pricing.service');
-    return await pricing.getActiveRule(pricing.normalizeVehicleType(order.vehicleType || 'basic'));
+    return await pricing.getActiveRule(pricing.normalizeVehicleType(order.vehicleType || 'basic'), order.cityId || null);
   } catch (_) {
     return null;
   }

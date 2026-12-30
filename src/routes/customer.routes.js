@@ -299,12 +299,15 @@ router.post('/orders/quote', quoteLimiter, async (req, res, next) => {
     const demand = await surgeService
       .getDemandInfo(pickup.lat, pickup.lng, { customerId: req.customer && req.customer._id })
       .catch(() => ({ multiplier: 1 }));
+    // Bölgə tarifi: sifariş yaradılanda da eyni qayda ilə (götürmə nöqtəsinin bölgəsi) seçilir
+    const region = await require('../services/city.service').cityForPoint(pickup.lat, pickup.lng).catch(() => null);
     for (const vehicleType of types) {
       const q = await pricingService.calculateTripPrice({
         ...metrics,
         stopCount: stops.length - 1,
         vehicleType: pricingService.normalizeVehicleType(vehicleType),
         demandMultiplier: demand.multiplier,
+        cityId: region ? region.id : null,
       });
       quotes[vehicleType] = {
         priceMinor: q.finalPriceMinor,

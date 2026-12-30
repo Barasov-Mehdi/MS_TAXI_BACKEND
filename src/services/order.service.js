@@ -296,7 +296,7 @@ async function createOrderUnlocked({
   if (active) throw new AppError('ACTIVE_ORDER_EXISTS', 'Customer already has an active order', 409);
   if (syncError) throw syncError;
   const { distanceMeters, durationMin } = metrics;
-  const tripInput = { distanceMeters, durationMin, stopCount: stopList.length - 1, vehicleType, demandMultiplier };
+  const tripInput = { distanceMeters, durationMin, stopCount: stopList.length - 1, vehicleType, demandMultiplier, cityId: orderCity ? orderCity.id : null };
 
   // Qiymət həmişə serverdə hesablanır; müştəridən qiymət qəbul edilmir.
   let promo = null;
@@ -908,6 +908,7 @@ async function stopTrip({ orderId, driver, user, reason, latitude, longitude, do
       durationMin: Math.round(elapsedMin),
       stopCount: 0,
       vehicleType: order.vehicleType || 'basic',
+      cityId: order.cityId || null,
       demandMultiplier: (order.pricingSnapshot && order.pricingSnapshot.demandMultiplier) || 1,
     });
     const debt = (order.pricingSnapshot && order.pricingSnapshot.cancellationDebtMinor) || 0;

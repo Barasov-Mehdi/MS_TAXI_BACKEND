@@ -1118,11 +1118,11 @@ router.patch(
 
 // ---- Tariflər, promo kodlar, ayarlar ----
 router.get('/pricing-rules', requireSuperAdmin, async (req, res) => {
-  ok(res, { rules: await PricingRule.find() });
+  ok(res, { rules: await PricingRule.find().populate('cityId', 'name').lean() });
 });
 
 // Tarifin sinfi yalnız tanınan siniflərdən biri ola bilər
-function pricingBody(body) {
+async function pricingBody(body) {
   const pricingService = require('../services/pricing.service');
   const b = { ...body };
   delete b._id;
@@ -1133,12 +1133,28 @@ function pricingBody(body) {
       throw new AppError('INVALID_VEHICLE_TYPE', 'Avtomobil sinfi düzgün deyil', 400);
     }
   }
+  if (b.cityId !== undefined) {
+    const id = b.cityId && b.cityId._id ? b.cityId._id : b.cityId;
+    b.cityId = id || null;
+    if (b.cityId && !(mongoose.isValidObjectId(b.cityId) && await City.exists({ _id: b.cityId }))) {
+      throw new AppError('CITY_NOT_FOUND', 'Seçilən bölgə tapılmadı', 400);
+    }
+  }
   return b;
+}
+
+/** Bir bölgədə hər sinif üçün yalnız BİR aktiv tarif ola bilər (hansının işlədiyi aydın olsun). Ümumi tarifdə əvvəlki qayda: ən sonuncusu işləyir. */
+async function assertSingleRegionRule(rule) {
+  if (!rule.cityId || rule.active === false) return;
+  const other = await PricingRule.findOne({ _id: { $ne: rule._id }, active: true, cityId: rule.cityId, vehicleType: rule.vehicleType || 'basic' }).select('name').lean();
+  if (other) throw new AppError('PRICING_REGION_EXISTS', `Bu bölgədə bu sinif üçün aktiv tarif artıq var: "${other.name}". Onu düzəldin və ya deaktiv edin`, 409);
 }
 
 router.post('/pricing-rules', requireSuperAdmin, async (req, res, next) => {
   try {
-    const rule = await PricingRule.create(pricingBody(req.body));
+    const rule = new PricingRule(await pricingBody(req.body));
+    await assertSingleRegionRule(rule);
+    await rule.save();
     require('../services/pricing.service').invalidateRuleCache();
     await audit(req, 'PRICING_CREATE', 'PricingRule', rule._id, null, rule.toObject());
     ok(res, { rule }, {}, 201);
@@ -1149,7 +1165,8 @@ router.patch('/pricing-rules/:id', requireSuperAdmin, async (req, res, next) => 
   try {
     const rule = await PricingRule.findById(req.params.id);
     if (!rule) throw new AppError('NOT_FOUND', 'Pricing rule not found', 404);
-    Object.assign(rule, pricingBody(req.body));
+    Object.assign(rule, await pricingBody(req.body));
+    await assertSingleRegionRule(rule);
     rule.version += 1;
     await rule.save();
     require('../services/pricing.service').invalidateRuleCache();
