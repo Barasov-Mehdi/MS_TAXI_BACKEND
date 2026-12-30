@@ -79,6 +79,17 @@ function toClient(p, distanceM, score, extra = {}) {
 }
 
 /**
+ * Bütün ölkədə rank-ı ən yüksək CANDIDATES yer. Evlərin rank-ı 0-dır və bazanın çoxu evdir ("küç" 250 min evə uyğun gəlir):
+ * hamısını oxuyub sıralamaq əvəzinə əvvəl rank > 0 olanlar sıralanır, yer qalarsa evlər sıralamasız əlavə olunur (nəticə eynidir).
+ */
+async function topRanked(filter, fields) {
+  const top = await KnownPlace.find({ ...filter, rank: { $gt: 0 } }).select(fields).sort({ rank: -1 }).limit(CANDIDATES).lean();
+  if (top.length >= CANDIDATES) return top;
+  const rest = await KnownPlace.find({ ...filter, rank: { $not: { $gt: 0 } } }).select(fields).limit(CANDIDATES - top.length).lean();
+  return top.concat(rest);
+}
+
+/**
  * @param {string} query
  * @param {{lat:number,lng:number}|null} near
  * @returns {Promise<Array>} ən uyğun nəticələr (score azalan)
@@ -94,7 +105,7 @@ async function search(query, near, { limit = 10, kinds = null } = {}) {
   };
   if (Array.isArray(kinds) && kinds.length) filter.kind = { $in: kinds.filter((k) => KINDS.includes(k)) };
   const fields = 'name address kind category location rank';
-  const jobs = [KnownPlace.find(filter).select(fields).sort({ rank: -1 }).limit(CANDIDATES).lean()];
+  const jobs = [topRanked(filter, fields)];
   if (near) {
     jobs.push(
       KnownPlace.find({
@@ -180,6 +191,7 @@ async function searchCached(query, near, { limit = 10, kinds = null } = {}) {
 /** Admin yeni yer əlavə edəndə: axtarış dərhal yenilənsin. */
 function clearSearchCache() {
   searchCache.clear();
+  settlements = null;
 }
 
 // Ev nömrəsi kimi görünən söz: "12", "12a", "5б". Tək rəqəmli sorğu ("12") küçəsiz mənasızdır.
@@ -368,6 +380,38 @@ async function nearestStreetLine(pt) {
   }
 }
 
+// Kənd, məhəllə və şəhərlər (bir neçə min sətir) yaddaşda saxlanılır. $geoNear ilə axtaranda baza ən yaxın kəndi tapana qədər
+// 25 km-dəki bütün evləri oxuyurdu: Bakıda bir sorğu 0,5 saniyə çəkirdi.
+const SETTLEMENT_CACHE_MS = 2 * 60 * 1000;
+let settlements = null; // { at, rows: Promise }
+
+function loadSettlements() {
+  if (settlements && Date.now() - settlements.at < SETTLEMENT_CACHE_MS) return settlements.rows;
+  const mine = { at: Date.now() };
+  mine.rows = KnownPlace.find({ kind: { $in: Object.keys(SETTLEMENT_MAX_M) }, active: true })
+    .select('name address kind location')
+    .lean()
+    .then((rows) => rows.filter((r) => r.location && Array.isArray(r.location.coordinates)))
+    .catch((e) => {
+      if (settlements === mine) settlements = null;
+      throw e;
+    });
+  settlements = mine;
+  return mine.rows;
+}
+
+/** Nöqtəyə yaxın yaşayış yerləri, yaxından uzağa. */
+async function nearSettlements(pt) {
+  const out = [];
+  for (const r of await loadSettlements()) {
+    const [lng, lat] = r.location.coordinates;
+    if (Math.abs(lat - pt.lat) > 0.3) continue; // 25 km ≈ 0,23°
+    const distanceM = haversineMeters(pt, { lat, lng });
+    if (distanceM <= SETTLEMENT_MAX_M[r.kind]) out.push({ name: r.name, address: r.address, kind: r.kind, distanceM });
+  }
+  return out.sort((a, b) => a.distanceM - b.distanceM);
+}
+
 async function reverse(pt) {
   const linePromise = nearestStreetLine(pt);
   const rows = await KnownPlace.aggregate([
@@ -400,22 +444,10 @@ async function reverse(pt) {
   }
 
   // Yaxında küçə / ünvan yoxdursa (kəndlərdə OSM-də çox vaxt olmur): ən yaxın kənd / məhəllə, sonra şəhər
-  const settlements = await KnownPlace.aggregate([
-    {
-      $geoNear: {
-        near: { type: 'Point', coordinates: [pt.lng, pt.lat] },
-        distanceField: 'distanceM',
-        maxDistance: SETTLEMENT_MAX_M.city,
-        spherical: true,
-        query: { active: true, kind: { $in: ['village', 'district', 'city'] } },
-      },
-    },
-    { $limit: 10 },
-    { $project: { name: 1, address: 1, kind: 1, distanceM: 1 } },
-  ]);
-  const local = settlements.find((r) => r.kind !== 'city' && r.distanceM <= SETTLEMENT_MAX_M[r.kind]);
+  const around = await nearSettlements(pt);
+  const local = around.find((r) => r.kind !== 'city');
   if (local) return asResult(local);
-  const city = settlements.find((r) => r.kind === 'city');
+  const city = around.find((r) => r.kind === 'city');
   return city ? asResult(city) : null;
 }
 

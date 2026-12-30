@@ -53,6 +53,9 @@ const knownPlaceSchema = new mongoose.Schema(
 );
 
 knownPlaceSchema.index({ tokens: 1 });
+// Axtarış: küçə / məkan / şəhər (rank > 0). Evlər (rank 0, bazanın çoxu) bu indeksə düşmür, ona görə kiçikdir
+knownPlaceSchema.index({ tokens: 1, rank: -1 }, { partialFilterExpression: { rank: { $gt: 0 } } });
+knownPlaceSchema.index({ kind: 1 }); // yaşayış yerlərinin siyahısı (reverse)
 knownPlaceSchema.index({ location: '2dsphere' });
 knownPlaceSchema.index({ osmId: 1 }, { unique: true, sparse: true });
 knownPlaceSchema.index({ source: 1, importedAt: 1 });
