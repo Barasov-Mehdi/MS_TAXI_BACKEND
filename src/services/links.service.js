@@ -24,4 +24,11 @@ async function publicLinks() {
   return out;
 }
 
-module.exports = { publicLinks, LINK_KEYS };
+/** Sürücü tətbiqinin mağaza linkləri: müştəri tətbiqində "Sürücü olmaq istəyirsən?" bölməsi. */
+async function driverAppLinks() {
+  const s = await getSettings();
+  const pick = (v) => (typeof v === 'string' && /^https:\/\//i.test(v.trim()) ? v.trim() : null);
+  return { android: pick(s.linkDriverAndroid), ios: pick(s.linkDriverIos) };
+}
+
+module.exports = { publicLinks, driverAppLinks, LINK_KEYS };

@@ -159,6 +159,9 @@ const DEFAULTS = {
   linkYoutube: '',
   linkTelegram: '',
   linkWhatsapp: '',
+  // Müştəri tətbiqində "Sürücü olmaq istəyirsən?": sürücü tətbiqinin mağaza linkləri. Boşdursa həmin platformada görünmür.
+  linkDriverAndroid: 'https://play.google.com/store/apps/details?id=com.barasdrivers',
+  linkDriverIos: '',
 };
 
 let cache = null;
