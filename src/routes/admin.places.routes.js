@@ -50,9 +50,9 @@ const houseDups = require('../services/houseDuplicates.service');
 const streetRenumber = require('../services/streetRenumber.service');
 const villageNumber = require('../services/villageNumber.service');
 const cleanup = require('../services/placeCleanup.service');
-const { requireSuperAdmin } = require('../middleware/adminScope');
+const { requireSuperAdmin, requirePermission } = require('../middleware/adminScope');
 
-router.use(authenticate, requireRoles('ADMIN'));
+router.use(authenticate, requireRoles('ADMIN'), requirePermission('map'));
 
 const audit = (req, action, entityId, newValue) =>
   AuditLog.create({

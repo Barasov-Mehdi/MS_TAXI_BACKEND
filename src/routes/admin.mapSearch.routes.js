@@ -5,13 +5,14 @@
  */
 const router = require('express').Router();
 const { authenticate, requireRoles } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/adminScope');
 const { ok, AppError } = require('../utils/errors');
 const knownPlaces = require('../services/knownPlace.service');
 const { RoadAlert, TrafficLight, City } = require('../models');
 const { haversineMeters } = require('../utils/geo');
 const { normalizeText: fold } = require('../utils/placeText');
 
-router.use(authenticate, requireRoles('ADMIN'));
+router.use(authenticate, requireRoles('ADMIN'), requirePermission('map'));
 
 /** "41.6312, 46.6433" / "41.6312 46.6433" → nöqtə (Google Maps-dən köçürülən) */
 function coordinates(q) {

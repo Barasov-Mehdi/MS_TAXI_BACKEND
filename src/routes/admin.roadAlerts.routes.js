@@ -10,11 +10,12 @@
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const { authenticate, requireRoles } = require('../middleware/auth');
+const { requirePermission } = require('../middleware/adminScope');
 const { ok, AppError } = require('../utils/errors');
 const { AuditLog } = require('../models');
 const svc = require('../services/roadAlert.service');
 
-router.use(authenticate, requireRoles('ADMIN'));
+router.use(authenticate, requireRoles('ADMIN'), requirePermission('map'));
 
 const audit = (req, action, entityId, newValue) =>
   AuditLog.create({ actorId: req.user._id, actorRole: 'ADMIN', action, entityType: 'RoadAlert', entityId, newValue, ip: req.ip }).catch(() => {});

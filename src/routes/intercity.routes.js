@@ -36,7 +36,7 @@
  */
 const express = require('express');
 const { authenticate, requireRoles } = require('../middleware/auth');
-const { requireSuperAdmin, loadDriverInScope } = require('../middleware/adminScope');
+const { requireSuperAdmin, requirePermission, loadDriverInScope } = require('../middleware/adminScope');
 const { ok } = require('../utils/errors');
 const { blockDuringMaintenance } = require('../services/maintenance.service');
 const svc = require('../services/intercity/intercity.service');
@@ -88,7 +88,7 @@ driverRouter.post('/trips/:id/complete', wrap(async (req, res) => ok(res, { trip
 // ------------------------------------------------------------------ admin
 
 const adminRouter = express.Router();
-adminRouter.use(authenticate, requireRoles('ADMIN'));
+adminRouter.use(authenticate, requireRoles('ADMIN'), requirePermission('intercity'));
 
 async function audit(req, action, entityType, entityId, oldValue, newValue, reason) {
   try {

@@ -1,8 +1,9 @@
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const Joi = require('joi');
-const { authenticate, requireRoles } = require('../middleware/auth');
+const { authenticate, requireRoles, invalidateUserCache } = require('../middleware/auth');
 const {
+  PERMISSIONS, permissionsOf, can, regionGate,
   scopeOf, requireSuperAdmin, driverFilter, loadDriverInScope, scopedDriverIds, loadOrderInScope, scopedOrderFilter,
 } = require('../middleware/adminScope');
 const { ok, AppError } = require('../utils/errors');
@@ -38,7 +39,7 @@ const {
  *  Regional admin (User.adminCityId dolu) → yalnız öz şəhərinin sürücüləri, onların sifarişləri, balansı, yazışmaları.
  *  Səlahiyyət yoxlaması: middleware/adminScope.js
  */
-router.use(authenticate, requireRoles('ADMIN'));
+router.use(authenticate, requireRoles('ADMIN'), regionGate);
 
 async function audit(req, action, entityType, entityId, oldValue, newValue, reason) {
   await AuditLog.create({
@@ -74,6 +75,8 @@ router.get('/me', async (req, res, next) => {
     ok(res, {
       user: publicUser(req.user),
       isSuperAdmin: isSuper,
+      // null → hər şey (baş admin); siyahı → bölgə admininə açılan əlavə bölmələr
+      permissions: isSuper ? null : permissionsOf(req.user),
       city: isSuper ? null : cityService.publicCity(await cityService.getCity(cityId)),
     });
   } catch (e) { next(e); }
@@ -142,17 +145,21 @@ router.get('/stats', async (req, res, next) => {
     const week = (await dailyStats.aggregate({ from: weekStart, to: new Date(), driverIds: weekIds, by: 'day' }))
       .map(({ _id, trips, gross, commission }) => ({ _id, trips, gross, commission }))
       .sort((x, y) => (x._id < y._id ? -1 : 1));
+    // Dövriyyə yalnız "Hesabatlar" açıq olanda görünür
+    const showMoney = can(req, 'reports');
     ok(res, {
       drivers: { total: driversTotal, online: driversOnline, pending: driversPending, blocked: driversBlocked },
       orders: { today: ordersToday, completedToday, cancelledToday, activeNow },
-      money: { grossToday: (earnToday[0] && earnToday[0].gross) || 0, commissionToday: (earnToday[0] && earnToday[0].commission) || 0 },
+      money: showMoney
+        ? { grossToday: (earnToday[0] && earnToday[0].gross) || 0, commissionToday: (earnToday[0] && earnToday[0].commission) || 0 }
+        : { grossToday: 0, commissionToday: 0, hidden: true },
       unreadSupport: (unreadSupport[0] && unreadSupport[0].n) || 0,
       unreadCustomerSupport: await customerSupportService.unreadForAdmin(scopeOf(req)).catch(() => 0),
       pendingDeleteRequests: pendingDeletes,
       openIssues,
       unassigned: { searchingNow, expiredToday },
       driversWithPendingDocs: docsPending,
-      week,
+      week: showMoney ? week : week.map((w) => ({ ...w, gross: 0, commission: 0 })),
     });
   } catch (e) { next(e); }
 });
@@ -971,6 +978,8 @@ router.get('/admins', requireSuperAdmin, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+const permissionList = Joi.array().items(Joi.string().valid(...PERMISSIONS)).unique();
+
 /** Yeni admin. cityId boşdursa → baş admin; doludursa → həmin şəhərin regional admini. */
 router.post(
   '/admins',
@@ -981,6 +990,7 @@ router.post(
     firstName: Joi.string().trim().allow('').max(50),
     lastName: Joi.string().trim().allow('').max(50),
     cityId: objectId.allow(null, ''),
+    permissions: permissionList,
   })),
   async (req, res, next) => {
     try {
@@ -996,8 +1006,9 @@ router.post(
         firstName: req.body.firstName || '',
         lastName: req.body.lastName || '',
         adminCityId: city ? city._id : null,
+        adminPermissions: city && req.body.permissions ? req.body.permissions : null,
       });
-      await audit(req, 'ADMIN_CREATE', 'User', user._id, null, { phone, cityId: city ? city._id : null });
+      await audit(req, 'ADMIN_CREATE', 'User', user._id, null, { phone, cityId: city ? city._id : null, permissions: city ? permissionsOf(user) : null });
       ok(res, { admin: publicUser(user) }, {}, 201);
     } catch (e) { next(e); }
   }
@@ -1008,6 +1019,7 @@ router.patch(
   requireSuperAdmin,
   validated(Joi.object({
     cityId: objectId.allow(null, ''),
+    permissions: permissionList,
     isActive: Joi.boolean(),
     password: Joi.string().min(8).max(100),
     firstName: Joi.string().trim().allow('').max(50),
@@ -1024,11 +1036,13 @@ router.patch(
       if (req.body.cityId !== undefined) {
         user.adminCityId = req.body.cityId ? (await cityService.requireActiveCity(req.body.cityId))._id : null;
       }
+      if (req.body.permissions !== undefined) user.adminPermissions = req.body.permissions;
       if (req.body.isActive !== undefined) user.isActive = req.body.isActive;
       if (req.body.firstName !== undefined) user.firstName = req.body.firstName;
       if (req.body.lastName !== undefined) user.lastName = req.body.lastName;
       if (req.body.password) user.passwordHash = await User.hashPassword(req.body.password);
       await user.save();
+      if (invalidateUserCache) invalidateUserCache(user._id); // səlahiyyət dərhal dəyişsin
       await audit(req, 'ADMIN_UPDATE', 'User', user._id, null, { ...req.body, password: req.body.password ? '***' : undefined });
       ok(res, { admin: publicUser(user) });
     } catch (e) { next(e); }

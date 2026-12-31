@@ -15,6 +15,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const { authenticate, requireRoles } = require('../middleware/auth');
+const { requireSuperAdmin } = require('../middleware/adminScope');
 const { ok, AppError } = require('../utils/errors');
 const { AuditLog } = require('../models');
 const svc = require('../services/sponsoredPlace.service');
@@ -44,7 +45,7 @@ customerRouter.post('/events', async (req, res, next) => {
 
 // ---------------------------------------------------------------- admin
 const adminRouter = express.Router();
-adminRouter.use(authenticate, requireRoles('ADMIN'));
+adminRouter.use(authenticate, requireRoles('ADMIN'), requireSuperAdmin); // reklam yalnız baş admin
 
 const audit = (req, action, entityId, newValue) =>
   AuditLog.create({ actorId: req.user._id, actorRole: 'ADMIN', action, entityType: 'SponsoredPlace', entityId, newValue, ip: req.ip }).catch(() => {});

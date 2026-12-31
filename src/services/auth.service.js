@@ -383,7 +383,7 @@ function publicUser(user) {
     avatarUrl: user.avatarUrl || null,
     avatarKey: user.avatarKey || null,
     // Admin paneli üçün: null → baş admin, dolu → regional admin (yalnız bu şəhər)
-    ...(user.role === 'ADMIN' ? { adminCityId: user.adminCityId || null, isSuperAdmin: !user.adminCityId } : {}),
+    ...(user.role === 'ADMIN' ? { adminCityId: user.adminCityId || null, isSuperAdmin: !user.adminCityId, permissions: user.adminCityId ? require('../middleware/adminScope').permissionsOf(user) : null } : {}),
   };
 }
 

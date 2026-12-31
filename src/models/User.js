@@ -24,6 +24,8 @@ const userSchema = new mongoose.Schema(
     // Silinmiş hesab: nömrə azad edilir (yenidən qeydiyyat mümkün olsun), əsli burada saxlanır
     deletedPhone: { type: String, default: null },
     adminCityId: { type: mongoose.Schema.Types.ObjectId, ref: 'City', default: null },
+    // Yalnız bölgə admini: baş adminin açdığı bölmələr (adminScope.PERMISSIONS). null → standart dəst (DEFAULT_PERMISSIONS)
+    adminPermissions: { type: [String], default: null },
     passwordResetCode: { type: String, default: null },
     // Bir hesab = bir cihaz (yalnız sürücü): aktiv sessiyanın id-si. Hər girişdə yenilənir;
     // access token / refresh token / soket bu id ilə yoxlanılır, köhnə cihaz avtomatik çıxış edir.

@@ -9,12 +9,13 @@
 const router = require('express').Router();
 const mongoose = require('mongoose');
 const { authenticate, requireRoles } = require('../middleware/auth');
+const { requireSuperAdmin } = require('../middleware/adminScope');
 const { ok, AppError } = require('../utils/errors');
 const { AuditLog } = require('../models');
 const svc = require('../services/billboard.service');
 const sponsored = require('../services/sponsoredPlace.service');
 
-router.use(authenticate, requireRoles('ADMIN'));
+router.use(authenticate, requireRoles('ADMIN'), requireSuperAdmin);
 
 const audit = (req, action, entityId, newValue) =>
   AuditLog.create({ actorId: req.user._id, actorRole: 'ADMIN', action, entityType: 'Billboard', entityId, newValue, ip: req.ip }).catch(() => {});

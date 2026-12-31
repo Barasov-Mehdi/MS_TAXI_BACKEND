@@ -124,7 +124,7 @@ test('ayarlar, tariflər, adminlər yalnız baş admin üçündür', async () =>
 });
 
 test('regional adminin "hamıya mesaj"ı yalnız öz şəhərinə gedir', async () => {
-  mockUser = regionalA;
+  mockUser = { ...regionalA, adminPermissions: ['news'] }; // "Yeniliklər" bölməsi açılıb
   const r = await request(app).post('/admin/support/broadcast').send({ text: 'Sabah ofis bağlıdır', cityId: CITY_B });
   expect(r.status).toBe(200);
   const [, query] = support.broadcast.mock.calls[0];

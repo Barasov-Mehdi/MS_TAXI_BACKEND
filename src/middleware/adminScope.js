@@ -6,7 +6,7 @@ const { AppError } = require('../utils/errors');
  * Admin səlahiyyət sahəsi.
  *  - Baş admin (User.adminCityId = null): bütün şəhərlər, bütün bölmələr.
  *  - Regional admin (User.adminCityId dolu): yalnız öz şəhərinin sürücüləri, onların sifarişləri,
- *    balans əməliyyatları və yazışmaları. Ayarlar, tariflər, promo kodlar, sərnişinlər, şəhərlər, adminlər — yalnız baş admin.
+ *    balans əməliyyatları və yazışmaları; əlavə bölmələri baş admin açır (PERMISSIONS). Ayarlar, tariflər, promo kodlar, sərnişinlər, şəhərlər, adminlər — yalnız baş admin.
  */
 function scopeOf(req) {
   const cityId = req.user && req.user.adminCityId ? String(req.user.adminCityId) : null;
@@ -84,5 +84,57 @@ async function scopedOrderFilter(req) {
   return { $or: [{ driverId: { $in: ids } }, { cityId: new mongoose.Types.ObjectId(cityId) }] };
 }
 
+// ------------------------------------------------------------------ bölgə admininin bölmələri
+/**
+ * Baş admin hər bölgə admininə aşağıdakı bölmələri ayrıca açır / bağlayır (Adminlər → Düzəlt).
+ * Əsas iş (öz bölgəsinin sifarişləri, sürücüləri, sənədləri, sürücü yazışması, ofis məlumatı) həmişə açıqdır.
+ * Tarif, promo kod, reklam, ayarlar, adminlər, AYNA, kapasite bu siyahıda YOXDUR: heç vaxt bölgə admininə açılmır.
+ */
+const PERMISSIONS = ['customers', 'feedback', 'wallet', 'reports', 'news', 'intercity', 'map'];
+const DEFAULT_PERMISSIONS = ['customers', 'feedback', 'wallet'];
+
+function permissionsOf(user) {
+  const list = user && user.adminPermissions;
+  if (list === null || list === undefined) return [...DEFAULT_PERMISSIONS];
+  return PERMISSIONS.filter((p) => Array.from(list).includes(p));
+}
+const can = (req, permission) => scopeOf(req).isSuper || permissionsOf(req.user).includes(permission);
+
+const denied = (msg) => new AppError('FORBIDDEN', msg, 403);
+const NO_PERMISSION = 'Bu bölmə sizə açıq deyil. Baş adminə müraciət edin';
+
+/** Ayrıca router-lər üçün (ünvanlar, svetoforlar, radarlar, şəhərlərarası). */
+const requirePermission = (permission) => (req, res, next) => next(can(req, permission) ? undefined : denied(NO_PERMISSION));
+
+/**
+ * /admin router-i: bölgə admini üçün İCAZƏ SİYAHISI. Siyahıda olmayan hər yol bağlıdır —
+ * sabah əlavə olunan yeni bölmə də baş admin açıq şəkildə yazmayınca bölgə admininə görünmür.
+ */
+const CORE = null;
+const REGION_ROUTES = [
+  [/^(GET) \/(me|stats|live|maintenance|map|audit|audit-logs|cities)$/, CORE],
+  [/^PATCH \/cities\/[^/]+$/, CORE], // yalnız öz ofisinin telefonu, ünvanı, iş saatı (route özü yoxlayır)
+  [/^POST \/drivers\/[^/]+\/wallet\/top-up$/, 'wallet'],
+  [/^GET \/wallet-transactions$/, 'wallet'],
+  [/^\w+ \/(orders|drivers|documents|delete-requests)(\/.*)?$/, CORE],
+  [/^POST \/users\/[^/]+\/(disable|enable)$/, CORE],
+  [/^POST \/support\/broadcast$/, 'news'],
+  [/^\w+ \/support(\/.*)?$/, CORE],
+  [/^\w+ \/(customers|customer-support)(\/.*)?$/, 'customers'],
+  [/^\w+ \/(ratings|complaints|issues)(\/.*)?$/, 'feedback'],
+  [/^GET \/reports$/, 'reports'],
+  [/^\w+ \/news(\/.*)?$/, 'news'],
+];
+function regionGate(req, res, next) {
+  if (scopeOf(req).isSuper) return next();
+  const path = (req.path || '/').toLowerCase().replace(/\/+$/, '') || '/';
+  const line = `${req.method === 'HEAD' ? 'GET' : req.method} ${path}`;
+  const rule = REGION_ROUTES.find(([re]) => re.test(line));
+  if (!rule) return next(denied('Bu bölmə yalnız baş admin üçündür'));
+  if (rule[1] && !can(req, rule[1])) return next(denied(NO_PERMISSION));
+  return next();
+}
+
 module.exports = {
+  PERMISSIONS, DEFAULT_PERMISSIONS, permissionsOf, can, requirePermission, regionGate,
   scopedOrderFilter, scopeOf, requireSuperAdmin, driverFilter, inScope, loadDriverInScope, scopedDriverIds, loadOrderInScope };
