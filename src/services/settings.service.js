@@ -15,6 +15,10 @@ const DEFAULTS = {
   driverDisconnectGraceSeconds: 600,
   // Sessiya bağlantı itkisi ilə bağlanıbsa bu müddətdə gələn siqnal onu davam etdirir (əllə OFFLINE bərpa olunmur)
   driverResumeWindowMinutes: 120,
+  // Onlayn qalmağı unudan sürücü (services/driverIdle.service.js). 0 → söndürülüb
+  autoOfflineMissedOffers: 3,
+  autoOfflineIdleMinutes: 120,
+  autoOfflineConfirmMinutes: 15,
   maxLocationAccuracyMeters: 80,
   // Sifariş üçün sürücünün koordinatı (GPS ölçməsi) bu qədər saniyədən köhnə olmamalıdır
   driverFixMaxAgeSeconds: 60,

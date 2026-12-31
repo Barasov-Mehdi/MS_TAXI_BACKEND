@@ -28,6 +28,7 @@ const live = require('./liveLocation.service');
 const dstats = require('../utils/dispatchStats');
 const presence = require('./driverPresence.service');
 const adminFeed = require('../websocket/adminFeed');
+const driverIdle = require('./driverIdle.service');
 
 const DEFAULT_OFFER_SECONDS = 20;
 const DEFAULT_DISPATCH_TIMEOUT_SECONDS = 180;
@@ -320,6 +321,9 @@ async function advanceOfferInner(orderId, { reason = 'START', onlyIfDue = false,
   if (previousDriverId) {
     await releaseDriverLock(previousDriverId, claimed._id);
     notifyOfferEnded(previousDriverId, claimed._id, reason);
+    if (reason === 'TIMEOUT') {
+      driverIdle.noteMissedOffer(previousDriverId, claimed._id).catch((e) => logError('noteMissedOffer failed', e));
+    }
   }
 
   if (next) {
@@ -408,6 +412,9 @@ async function expireOrder(orderId, reason = 'NO_DRIVER_ACCEPTED') {
   await promoService.releasePromoForOrder(previous._id).catch((e) => logError('release promo failed', e));
 
   notifyOfferEnded(previous.currentOfferDriverId, previous._id, 'EXPIRED');
+  if (previous.currentOfferDriverId) {
+    driverIdle.noteMissedOffer(previous.currentOfferDriverId, previous._id).catch((e) => logError('noteMissedOffer failed', e));
+  }
   const payload = { orderId: previous._id, status: OrderStatus.EXPIRED, reason };
   realtime.toCustomer(previous.customerId, 'order_status_changed', payload);
   realtime.toCustomer(previous.customerId, 'order_expired', payload);

@@ -711,6 +711,32 @@ function notifyConnectionLost(driverId) {
   });
 }
 
+/** Uzun müddət hərəkətsiz onlayn sürücü: tətbiqi açmasa oflayn olacaq (services/driverIdle.service.js). */
+function notifyIdleCheck(driverId, minutes) {
+  return sendNotification(driverId, {
+    title: 'Hələ işləyirsiniz?',
+    body: `Onlayn qalmaq üçün bura toxunun. ${minutes} dəqiqə ərzində cavab olmasa, oflayn olacaqsınız.`,
+    type: 'idle_check',
+    channel: 'account',
+    tag: 'idle',
+    ttlMs: minutes * 60 * 1000,
+  });
+}
+
+/** Sistem sürücünü özü oflayn etdi. */
+function notifyAutoOffline(driverId, detail) {
+  return sendNotification(driverId, {
+    title: 'Oflayn oldunuz',
+    body: detail === 'MISSED_OFFERS'
+      ? 'Bir neçə sifarişə ardıcıl cavab vermədiniz. İşləyirsinizsə, tətbiqi açıb yenidən onlayn olun.'
+      : 'Uzun müddət hərəkətsiz qaldınız. İşləyirsinizsə, tətbiqi açıb yenidən onlayn olun.',
+    type: 'auto_offline',
+    channel: 'account',
+    tag: 'idle',
+    ttlMs: 6 * 60 * 60 * 1000,
+  });
+}
+
 /** "Yeniliklər" bölməsinə yeni elan. Hamısı bir bildirişdə toplanır (tag), toxunanda Yeniliklər ekranı açılır. */
 function notifyNews(driverId, news) {
   return sendNotification(driverId, {
@@ -917,6 +943,8 @@ module.exports = {
   notifyBalanceChange,
   notifyAccount,
   notifyConnectionLost,
+  notifyIdleCheck,
+  notifyAutoOffline,
   notifyNews,
   notifyAppUpdate,
   sendToCustomer,

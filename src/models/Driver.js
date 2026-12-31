@@ -19,6 +19,14 @@ const driverSchema = new mongoose.Schema(
     // Niyə oflayndır: MANUAL | CONNECTION_LOST | ADMIN | DELETE_REQUEST. Yalnız CONNECTION_LOST avtomatik bərpa olunur.
     offlineReason: { type: String, default: null },
     autoOfflineAt: { type: Date, default: null },
+    // Onlayn qalmağı unudan sürücü (services/driverIdle.service.js)
+    offlineDetail: { type: String, default: null }, // MISSED_OFFERS | IDLE
+    offlineDetailAt: { type: Date, default: null },
+    lastActiveAt: { type: Date, default: null }, // tətbiqi açdı / cavab verdi / yerini dəyişdi
+    idleWarnedAt: { type: Date, default: null }, // "Hələ işləyirsiniz?" göndərilib
+    idleAnchor: { lat: { type: Number, default: null }, lng: { type: Number, default: null } },
+    idleCheckApp: { type: Boolean, default: false }, // tətbiqin bu versiyası cavab verə bilir
+    missedOfferOrderIds: [{ type: mongoose.Schema.Types.ObjectId }],
     location: {
       type: { type: String, enum: ['Point'], default: 'Point' },
       coordinates: { type: [Number], default: [0, 0] },

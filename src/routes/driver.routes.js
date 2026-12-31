@@ -10,6 +10,7 @@ const orderService = require('../services/order.service');
 const dispatchService = require('../services/dispatch.service');
 const locationService = require('../services/location.service');
 const presence = require('../services/driverPresence.service');
+const driverIdle = require('../services/driverIdle.service');
 const aynaPermits = require('../services/ayna/permits');
 const {
   Order, Vehicle, WalletTransaction, OrderIssue, Customer, User, Driver, TripEarning,
@@ -534,6 +535,14 @@ router.post('/heartbeat', async (req, res, next) => {
   try {
     await locationService.driverHeartbeat(req.driver);
     ok(res, { alive: true, isOnline: !!req.driver.isOnline });
+  } catch (e) { next(e); }
+});
+
+/** Sürücü tətbiqi açdı və ya "Hələ işləyirsiniz?" sualına cavab verdi. */
+router.post('/activity', async (req, res, next) => {
+  try {
+    await driverIdle.noteActivity(req.driver);
+    ok(res, { active: true });
   } catch (e) { next(e); }
 });
 
@@ -1201,12 +1210,14 @@ router.post('/orders/:id/accept', async (req, res, next) => {
       driver: req.driver,
       user: req.user,
     });
+    driverIdle.noteAnswer(req.driver).catch(() => {});
     ok(res, { order: await withCustomers(order) });
   } catch (e) { next(e); }
 });
 
 router.post('/orders/:id/reject', async (req, res, next) => {
   try {
+    driverIdle.noteAnswer(req.driver).catch(() => {});
     ok(res, await orderService.rejectOrder({ orderId: req.params.id, driver: req.driver }));
   } catch (e) { next(e); }
 });

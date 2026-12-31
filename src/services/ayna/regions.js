@@ -21,7 +21,7 @@ const CORE = ['Bakı', 'Sumqayıt', 'Gəncə', 'Naxçıvan'];
 /** İlk açılışda seçili gələnlər (təklif): əsas bölgələr + onlara bitişik / daxil olanlar. Hamısı dəyişdirilə bilər. */
 const SUGGESTED = [...CORE, 'Xırdalan', 'Abşeron', 'Babək', 'Culfa', 'Kəngərli', 'Ordubad', 'Sədərək', 'Şahbuz', 'Şərur'];
 
-const idCache = new Map(); // adlar → { at, ids }
+const idCache = new Map(); 
 async function idsOf(names) {
   const key = names.length;
   const c = idCache.get(key);

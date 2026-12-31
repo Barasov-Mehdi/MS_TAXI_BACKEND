@@ -1,4 +1,5 @@
 const dispatchService = require('../services/dispatch.service');
+const driverIdle = require('../services/driverIdle.service');
 const redis = require('../utils/redis');
 const instances = require('../utils/instances');
 
@@ -10,9 +11,12 @@ const instances = require('../utils/instances');
 // Bir neçə web instansiya eyni anda işləsə belə problem yoxdur: dispatchSeq (optimistic lock) təkrar irəli keçməni əngəlləyir.
 const DISPATCH_TICK_MS = Number(process.env.DISPATCH_TICK_MS || 500);
 const STALE_SWEEP_MS = Number(process.env.STALE_DRIVER_SWEEP_MS || 15000);
+const IDLE_SWEEP_MS = Number(process.env.IDLE_DRIVER_SWEEP_MS || 3 * 60_000);
 
 let timer = null;
 let sweepTimer = null;
+let idleTimer = null;
+let idling = false;
 let running = false;
 let sweeping = false;
 let inFlight = Promise.resolve();
@@ -60,6 +64,20 @@ function startDispatchLoop({ isLeader } = {}) {
   }, STALE_SWEEP_MS);
   sweepTimer.unref();
 
+  // Onlayn qalmağı unudan sürücülər (services/driverIdle.service.js)
+  idleTimer = setInterval(async () => {
+    if (idling || !leaderFn()) return;
+    idling = true;
+    try {
+      await driverIdle.sweepIdleDrivers();
+    } catch (e) {
+      console.error('idle driver sweep failed', e);
+    } finally {
+      idling = false;
+    }
+  }, IDLE_SWEEP_MS);
+  idleTimer.unref();
+
   return timer;
 }
 
@@ -67,6 +85,8 @@ function startDispatchLoop({ isLeader } = {}) {
 async function stopDispatchLoop() {
   if (timer) clearInterval(timer);
   if (sweepTimer) clearInterval(sweepTimer);
+  if (idleTimer) clearInterval(idleTimer);
+  idleTimer = null;
   timer = null;
   sweepTimer = null;
   await inFlight;

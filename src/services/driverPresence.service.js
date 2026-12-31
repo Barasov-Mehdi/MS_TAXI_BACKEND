@@ -50,12 +50,16 @@ function offlineSet(reason, now = new Date()) {
     connectionLostAt: null,
     offlineReason: reason,
     autoOfflineAt: reason === REASON.CONNECTION_LOST ? now : null,
+    // Sistem özü bağlayıbsa əsl səbəb (services/driverIdle.service.js bunun üstünə yazır)
+    offlineDetail: null,
+    offlineDetailAt: null,
   };
 }
 /** Sessiyanın açılması üçün $set. locationUpdatedAt = indi: süpürgə yeni sessiyanı köhnə mövqeyə görə bağlamasın. */
 function onlineSet(now = new Date()) {
   return {
     isOnline: true, onlineSince: now, connectionLostAt: null, offlineReason: null, autoOfflineAt: null, locationUpdatedAt: now,
+    offlineDetail: null, offlineDetailAt: null, lastActiveAt: now, idleWarnedAt: null, missedOfferOrderIds: [],
   };
 }
 
