@@ -13,7 +13,7 @@ const region = (adminPermissions) => ({ role: 'ADMIN', adminCityId: CITY, adminP
 const ID = '111111111111111111111111';
 
 const NEVER = [
-  ['get', '/pricing-rules'], ['post', '/pricing-rules'], ['patch', `/pricing-rules/${ID}`], ['get', '/promo-codes'], ['post', '/promo-codes'],
+  ['get', '/pricing-rules'], ['post', '/pricing-rules'], ['patch', `/pricing-rules/${ID}`], ['get', '/promo-codes'], ['get', '/region-discounts'], ['post', '/region-discounts'], ['delete', `/region-discounts/${ID}`], ['post', '/promo-codes'],
   ['get', '/settings'], ['patch', '/settings'], ['get', '/admins'], ['post', '/admins'], ['patch', `/admins/${ID}`], ['post', '/cities'],
   ['put', '/maintenance'], ['put', '/map'], ['get', '/capacity'], ['get', '/app-version'], ['get', '/push/status'], ['post', '/push/test'],
   ['get', '/PRICING-RULES/'], ['get', '/sabah-elave-olunan-bolme'],

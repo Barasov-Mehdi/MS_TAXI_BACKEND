@@ -315,6 +315,12 @@ router.post('/orders/quote', quoteLimiter, async (req, res, next) => {
         surgeMultiplier: q.surgeMultiplier,
         demandMultiplier: q.demandMultiplier,
       };
+      // Bölgə endirimi: tətbiq köhnə qiyməti üstüxətli göstərir (promo kodda olduğu kimi)
+      if (q.regionDiscount && q.regionDiscount.amountMinor > 0) {
+        quotes[vehicleType].originalPriceMinor = q.finalPriceMinor + q.regionDiscount.amountMinor;
+        quotes[vehicleType].discountMinor = q.regionDiscount.amountMinor;
+        quotes[vehicleType].regionDiscountPercent = q.regionDiscount.percent;
+      }
     }
     // Yaxınlıqda boş Premium avtomobil yoxdursa tətbiq Premium-u seçilməz göstərir (köhnə tətbiqlər bu sahəni nəzərə almır)
     const premiumKeys = Object.keys(quotes).filter((t) => pricingService.normalizeVehicleType(t) === 'premium');
@@ -330,12 +336,13 @@ router.post('/orders/quote', quoteLimiter, async (req, res, next) => {
       promo = { code, valid: false, error: null };
       for (const t of Object.keys(quotes)) {
         try {
-          const r = await promoService.validateAndQuote(code, req.customer._id, quotes[t].priceMinor, req.user._id);
+          const r = await promoService.validateAndQuote(code, req.customer._id, quotes[t].priceMinor, req.user._id, region ? region.id : null);
           const original = quotes[t].priceMinor;
+          const before = quotes[t].originalPriceMinor ?? original; // bölgə endirimindən əvvəlki tam qiymət
           // Sifariş yaradılanda olduğu kimi: endirimdən sonra 10 qəpiyə yuvarlanır (qiymətlər üst-üstə düşsün)
           const finalMinor = pricingService.roundPrice(original - Math.min(r.discountMinor || 0, original));
-          quotes[t].originalPriceMinor = original;
-          quotes[t].discountMinor = Math.max(0, original - finalMinor);
+          quotes[t].originalPriceMinor = before;
+          quotes[t].discountMinor = Math.max(0, before - finalMinor);
           quotes[t].priceMinor = finalMinor;
           quotes[t].price = quotes[t].priceMinor / 100;
           promo.valid = true;

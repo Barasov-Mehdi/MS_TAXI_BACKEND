@@ -14,6 +14,7 @@ module.exports = {
   PromoCode: require('./PromoCode'),
   PromoUsage: require('./PromoUsage'),
   PricingRule: require('./PricingRule'),
+  RegionDiscount: require('./RegionDiscount'),
   SystemSetting: require('./SystemSetting'),
   RefreshToken: require('./RefreshToken'),
   OtpCode: require('./OtpCode'),

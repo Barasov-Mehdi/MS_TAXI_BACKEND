@@ -229,6 +229,38 @@ function roundPrice(minor) {
   return Math.max(step, Math.round(v / step) * step);
 }
 
+// ------------------------------------------------------------------ bölgə endirimi
+let discountCache = { at: 0, promise: null };
+function invalidateDiscountCache() { discountCache = { at: 0, promise: null }; }
+async function activeDiscounts() {
+  // eslint-disable-next-line global-require
+  const { RegionDiscount } = require('../models');
+  if (!RegionDiscount) return [];
+  if (PRICING_CACHE_MS > 0 && discountCache.promise && Date.now() - discountCache.at < PRICING_CACHE_MS) return discountCache.promise;
+  // Promise.resolve: Mongoose sorğusu iki dəfə gözlənilə bilməz ("Query was already executed"), keşdə əsl Promise saxlanılır
+  const promise = Promise.resolve(RegionDiscount.find({ active: true }).lean());
+  const entry = { at: Date.now(), promise };
+  discountCache = entry;
+  promise.catch(() => { if (discountCache === entry) invalidateDiscountCache(); });
+  return promise;
+}
+
+/** Bu bölgə + sinif üçün indi işləyən ən böyük endirim; yoxdursa null. */
+async function regionDiscountFor(vehicleType, cityId, now = new Date()) {
+  const cls = vehicleType === 'premium' ? 'premium' : 'basic'; // köhnə "city" sinfi Standart sayılır
+  const list = (await activeDiscounts()).filter((d) =>
+    (!d.startDate || now >= new Date(d.startDate)) && (!d.endDate || now <= new Date(d.endDate))
+    && (!(d.vehicleTypes || []).length || d.vehicleTypes.includes(cls))
+    && (!(d.cityIds || []).length || (cityId && d.cityIds.some((c) => String(c) === String(cityId)))));
+  if (!list.length) return null;
+  const best = list.reduce((a, b) => (b.percent > a.percent ? b : a));
+  return { id: best._id, percent: best.percent, payer: best.payer === 'driver' ? 'driver' : 'platform' };
+}
+
+/**
+ * regionDiscount: verilməyib → indi aktiv olan axtarılır; verilib (sifarişin öz endirimi və ya null) → yalnız o işləyir.
+ * promoPayer: promo endirimini kim ödəyir (platform | driver).
+ */
 async function calculateTripPrice({
   distanceMeters,
   durationMin = 0,
@@ -237,6 +269,8 @@ async function calculateTripPrice({
   promoDiscountMinor = 0,
   demandMultiplier = 1,
   cityId = null,
+  regionDiscount,
+  promoPayer = 'driver',
 }) {
   const rule = await getActiveRule(vehicleType, cityId);
   if (!rule) {
@@ -252,8 +286,18 @@ async function calculateTripPrice({
   const raw = priceFromBands(distanceKm, rule) + timeFareMinor + stopFareMinor;
   const demand = cleanMultiplier(demandMultiplier);
   const surged = applyBounds(raw, rule, demand);
-  const discount = Math.min(promoDiscountMinor || 0, surged);
-  const finalPriceMinor = roundPrice(Math.max(0, surged - discount));
+  const found = regionDiscount === undefined ? await regionDiscountFor(vehicleType, cityId) : regionDiscount;
+  const region = found && Number(found.percent) > 0 ? found : null;
+  // Əvvəl bölgə endirimi (tam qiymətin faizi, 10 qəpiyə yuvarlanır), sonra promo kod qalan məbləğdən
+  const full = roundPrice(surged);
+  const afterRegion = region ? Math.min(full, roundPrice(full * (1 - Math.min(90, Number(region.percent)) / 100))) : surged;
+  const regionMinor = region ? full - afterRegion : 0;
+  const promoMinor = Math.min(promoDiscountMinor || 0, afterRegion);
+  const discount = regionMinor + promoMinor;
+  const finalPriceMinor = roundPrice(Math.max(0, afterRegion - promoMinor));
+  const promoPaid = Math.max(0, full - regionMinor - finalPriceMinor);
+  const platformDiscountMinor = (region && region.payer !== 'driver' ? regionMinor : 0)
+    + (promoMinor > 0 && promoPayer === 'platform' ? promoPaid : 0);
   return {
     pricingRuleId: rule._id,
     pricingRuleVersion: rule.version,
@@ -264,6 +308,8 @@ async function calculateTripPrice({
     vehicleType,
     waitingFareMinor: 0,
     discountMinor: discount,
+    ...(region ? { regionDiscount: { id: region.id, percent: region.percent, payer: region.payer, amountMinor: regionMinor } } : {}),
+    platformDiscountMinor,
     surgeMultiplier: Math.round((rule.surgeMultiplier || 1) * demand * 100) / 100,
     demandMultiplier: demand,
     finalPriceMinor,
@@ -277,6 +323,8 @@ module.exports = {
   roundPrice,
   getActiveRule,
   invalidateRuleCache,
+  invalidateDiscountCache,
+  regionDiscountFor,
   priceFromBands,
   resolveTripMetrics,
   resolveTripMetricsAsync,

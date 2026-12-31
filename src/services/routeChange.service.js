@@ -74,13 +74,13 @@ async function driverPosition(order) {
 }
 
 async function promoDiscount(order, priceMinor) {
-  if (!order.promoCode) return 0;
+  if (!order.promoCode) return { discountMinor: 0 };
   try {
     const promo = await PromoCode.findOne({ code: String(order.promoCode).toUpperCase() }).lean();
-    if (!promo) return Math.min((order.pricingSnapshot && order.pricingSnapshot.discountMinor) || 0, priceMinor);
-    return promoService.computeDiscount(promo, priceMinor);
+    if (!promo) return { discountMinor: Math.min(Math.max(0, ((order.pricingSnapshot && order.pricingSnapshot.discountMinor) || 0) - ((order.pricingSnapshot.regionDiscount && order.pricingSnapshot.regionDiscount.amountMinor) || 0)), priceMinor) };
+    return { discountMinor: promoService.computeDiscount(promo, priceMinor), payer: promo.payer };
   } catch (_) {
-    return 0;
+    return { discountMinor: 0 };
   }
 }
 
@@ -124,10 +124,10 @@ async function computeRouteChange({ order, stops: rawStops, distanceMeters, dura
   const totalMeters = Math.round(traveled + remaining.distanceMeters);
   const totalMin = Math.round((elapsedMin + remaining.durationMin) * 10) / 10;
   // Sifariş zamanı tətbiq olunan tələb çarpanı saxlanılır (marşrut dəyişəndə qiymət "surge"siz hesablanmasın)
-  const input = { distanceMeters: totalMeters, durationMin: totalMin, stopCount: stops.length - 1, vehicleType, demandMultiplier: snap.demandMultiplier || 1, cityId: order.cityId || null };
+  const input = { distanceMeters: totalMeters, durationMin: totalMin, stopCount: stops.length - 1, vehicleType, demandMultiplier: snap.demandMultiplier || 1, cityId: order.cityId || null, regionDiscount: snap.regionDiscount || null };
   const raw = await pricingService.calculateTripPrice({ ...input, promoDiscountMinor: 0 });
-  const discountMinor = await promoDiscount(order, raw.finalPriceMinor);
-  const priced = await pricingService.calculateTripPrice({ ...input, promoDiscountMinor: discountMinor });
+  const { discountMinor, payer } = await promoDiscount(order, raw.finalPriceMinor);
+  const priced = await pricingService.calculateTripPrice({ ...input, promoDiscountMinor: discountMinor, promoPayer: payer });
 
   const waiting = snap.waitingFareMinor || 0;
   const debt = snap.cancellationDebtMinor || 0;

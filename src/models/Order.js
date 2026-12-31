@@ -55,6 +55,15 @@ const orderSchema = new mongoose.Schema(
       vehicleType: String,
       waitingFareMinor: Number,
       discountMinor: Number,
+      // Sifariş anındakı bölgə endirimi: sonra dəyişsə / bitsə də bu səfər üçün eyni qalır
+      regionDiscount: {
+        id: mongoose.Schema.Types.ObjectId,
+        percent: Number,
+        payer: String,
+        amountMinor: Number,
+      },
+      // Endirimin platformanın ödədiyi hissəsi: səfər bitəndə sürücünün balansına yazılır
+      platformDiscountMinor: Number,
       surgeMultiplier: Number,
       // Avtomatik tələb çarpanı (tarifin öz çarpanından ayrı): marşrut dəyişəndə / dayandırılanda eyni qalır
       demandMultiplier: Number,

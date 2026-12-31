@@ -16,6 +16,10 @@ module.exports = mongoose.model(
     startDate: Date,
     endDate: Date,
     active: { type: Boolean, default: true },
+    // Kod yalnız bu bölgələrdə (götürmə nöqtəsi) keçir; boş = bütün bölgələr
+    cityIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'City' }],
+    // Endirimi kim ödəyir: driver (əvvəlki qayda) → sürücü az qazanır; platform → fərq sürücünün balansına yazılır
+    payer: { type: String, enum: ['platform', 'driver'], default: 'driver' },
     eligibleUserIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   }, { timestamps: true })
 );

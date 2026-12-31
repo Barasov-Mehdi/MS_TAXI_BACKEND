@@ -109,12 +109,26 @@ async function applyTripCommission(driverId, order, session) {
 
   // Köhnə ləğv haqqı (cancellationDebtMinor) bu səfərin gəliri deyil: komissiya ondan tutulmur
   const snap = order.pricingSnapshot || {};
-  const fare = Math.max(0, (snap.finalPriceMinor || 0) - (snap.cancellationDebtMinor || 0));
+  // Endirimi platforma ödəyirsə sürücü tam qiymət qədər qazanır: komissiya tam qiymətdən tutulur, endirim balansına yazılır
+  const platformMinor = Math.max(0, Math.round(Number(snap.platformDiscountMinor) || 0));
+  const fare = Math.max(0, (snap.finalPriceMinor || 0) - (snap.cancellationDebtMinor || 0)) + platformMinor;
   const commissionMinor = settings.tripCommissionType === 'FIXED'
     ? Math.round(rate)
     : percentOf(fare, rate);
 
-  if (commissionMinor <= 0) return { tx: null, commissionMinor: 0, rate, ratingAvg };
+  if (platformMinor > 0) {
+    await applyTransaction({
+      driverId,
+      type: 'REFUND',
+      amountMinor: platformMinor,
+      referenceType: 'ORDER',
+      referenceId: order._id,
+      idempotencyKey: `discount:${order._id}`,
+      note: 'Endirim kompensasiyası: fərqi Baras ödəyir',
+      session,
+    });
+  }
+  if (commissionMinor <= 0) return { tx: null, commissionMinor: -platformMinor || 0, rate, ratingAvg };
 
   const tx = await applyTransaction({
     driverId,
@@ -131,7 +145,8 @@ async function applyTripCommission(driverId, order, session) {
     // Bakiye mənfi olarsa matching.driverCanTakeNewOrder sürücünü yeni sifarişlərdən kənar saxlayır (LOW_BALANCE).
     allowNegative: true,
   });
-  return { tx, commissionMinor: Math.abs(tx.amountMinor), rate, ratingAvg };
+  // Platformanın xalis payı: komissiya − ödədiyi endirim (endirim komissiyadan böyükdürsə mənfi olur)
+  return { tx, commissionMinor: Math.abs(tx.amountMinor) - platformMinor, rate, ratingAvg };
 }
 
 module.exports = { applyTransaction, applyTripCommission, commissionPolicy };

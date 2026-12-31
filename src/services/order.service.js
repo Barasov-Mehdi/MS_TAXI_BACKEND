@@ -304,12 +304,12 @@ async function createOrderUnlocked({
   let priced;
   if (promoCode) {
     const quote = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: 0 });
-    const r = await promoService.validateAndQuote(promoCode, customer._id, quote.finalPriceMinor, user._id);
+    const r = await promoService.validateAndQuote(promoCode, customer._id, quote.finalPriceMinor, user._id, tripInput.cityId);
     promo = r.promo;
     discountMinor = r.discountMinor;
   }
   // Promo yoxdursa endirimsiz qiymət elə yekun qiymətdir: tarif ikinci dəfə hesablanmır
-  priced = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: discountMinor });
+  priced = await pricingService.calculateTripPrice({ ...tripInput, promoDiscountMinor: discountMinor, promoPayer: promo ? promo.payer : 'driver' });
   const debtMinor = feesService.sumFees(pendingFees);
   priced.cancellationDebtMinor = debtMinor;
   priced.finalPriceMinor += debtMinor;
@@ -701,6 +701,7 @@ async function completeTripOnce({ orderId, driver, user, early = null }) {
       const original = (order.pricingSnapshot && order.pricingSnapshot.finalPriceMinor) || 0;
       order.set('pricingSnapshot.originalFinalPriceMinor', original);
       order.set('pricingSnapshot.finalPriceMinor', early.chargedMinor);
+      order.set('pricingSnapshot.platformDiscountMinor', early.platformDiscountMinor || 0);
       // Heç nə alınmırsa köhnə ləğv haqqı da alınmamış sayılır (müştərinin borcu qalır)
       if (!early.chargedMinor) {
         order.set('pricingSnapshot.cancellationDebtMinor', 0);
@@ -902,6 +903,7 @@ async function stopTrip({ orderId, driver, user, reason, latitude, longitude, do
   const original = (order.pricingSnapshot && order.pricingSnapshot.finalPriceMinor) || 0;
   const elapsedMin = order.startedAt ? Math.max(0, (Date.now() - new Date(order.startedAt).getTime()) / 60000) : 0;
   let chargedMinor = 0;
+  let platformDiscountMinor = 0;
   if (traveledMeters > 0) {
     const p = await pricingService.calculateTripPrice({
       distanceMeters: traveledMeters,
@@ -909,19 +911,27 @@ async function stopTrip({ orderId, driver, user, reason, latitude, longitude, do
       stopCount: 0,
       vehicleType: order.vehicleType || 'basic',
       cityId: order.cityId || null,
+      // Sifariş anındakı bölgə endirimi saxlanılır (bu gün yaranan / bitən endirim təsir etmir)
+      regionDiscount: (order.pricingSnapshot && order.pricingSnapshot.regionDiscount) || null,
       demandMultiplier: (order.pricingSnapshot && order.pricingSnapshot.demandMultiplier) || 1,
     });
     const debt = (order.pricingSnapshot && order.pricingSnapshot.cancellationDebtMinor) || 0;
     const waiting = (order.pricingSnapshot && order.pricingSnapshot.waitingFareMinor) || 0;
     // Gedilən hissə (ilkin səfər qiymətindən çox olmur) + gözləmə + köhnə ləğv haqqı
-    chargedMinor = Math.min(Math.max(0, original - debt - waiting), p.finalPriceMinor) + waiting + debt;
+    const tripPart = Math.min(Math.max(0, original - debt - waiting), p.finalPriceMinor);
+    chargedMinor = tripPart + waiting + debt;
+    // Platformanın payı gedilən hissəyə uyğun azalır: gedilməyən yol üçün sürücüyə kompensasiya yazılmır
+    platformDiscountMinor = Math.min(
+      (order.pricingSnapshot && order.pricingSnapshot.platformDiscountMinor) || 0,
+      Math.max(0, p.finalPriceMinor + ((p.regionDiscount && p.regionDiscount.amountMinor) || 0) - tripPart)
+    );
   }
 
   const done = await completeTrip({
     orderId,
     driver,
     user,
-    early: { chargedMinor, reason: cleanReason, traveledMeters, latitude: lat, longitude: lng },
+    early: { chargedMinor, platformDiscountMinor, reason: cleanReason, traveledMeters, latitude: lat, longitude: lng },
   });
 
   // ---- Sərnişin üçün davam sifarişi (qalan ünvanlara) ----

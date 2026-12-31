@@ -30,7 +30,7 @@ const adminFeed = require('../websocket/adminFeed');
 const {
   Order, Driver, Customer, User, Complaint, OrderIssue, City, Rating, Vehicle, TripEarning,
   OrderStatusHistory, Message, DriverDeleteRequest, SupportThread, DriverDocument,
-  PricingRule, PromoCode, WalletTransaction, AuditLog,
+  PricingRule, RegionDiscount, PromoCode, WalletTransaction, AuditLog,
 } = require('../models');
 
 /**
@@ -1189,6 +1189,57 @@ router.patch('/pricing-rules/:id', requireSuperAdmin, async (req, res, next) => 
   } catch (e) { next(e); }
 });
 
+// ---- Bölgə endirimləri (avtomatik faiz endirimi) ----
+async function checkCities(ids) {
+  const unique = [...new Set((ids || []).map(String))];
+  if (unique.some((id) => !mongoose.isValidObjectId(id)) || (unique.length && (await City.countDocuments({ _id: { $in: unique } })) !== unique.length)) {
+    throw new AppError('CITY_NOT_FOUND', 'Seçilən bölgə tapılmadı', 400);
+  }
+  return unique;
+}
+const discountBody = {
+  name: Joi.string().trim().allow('').max(80),
+  percent: Joi.number().integer().min(1).max(90),
+  cityIds: Joi.array().items(objectId).max(200),
+  vehicleTypes: Joi.array().items(Joi.string().valid('basic', 'premium')).unique(),
+  payer: Joi.string().valid('platform', 'driver'),
+  startDate: Joi.date().iso().allow(null),
+  endDate: Joi.date().iso().allow(null),
+  active: Joi.boolean(),
+};
+async function saveDiscount(req, doc, isNew) {
+  if (req.body.cityIds) req.body.cityIds = await checkCities(req.body.cityIds);
+  doc.set(req.body);
+  if (doc.startDate && doc.endDate && doc.endDate <= doc.startDate) throw new AppError('VALIDATION_ERROR', 'Son tarix başlanğıcdan sonra olmalıdır', 400);
+  await doc.save();
+  require('../services/pricing.service').invalidateDiscountCache();
+  await audit(req, isNew ? 'DISCOUNT_CREATE' : 'DISCOUNT_UPDATE', 'RegionDiscount', doc._id, null, doc.toObject());
+  return doc;
+}
+
+router.get('/region-discounts', requireSuperAdmin, async (req, res, next) => {
+  try { ok(res, { discounts: await RegionDiscount.find().sort({ createdAt: -1 }).lean() }); } catch (e) { next(e); }
+});
+router.post('/region-discounts', requireSuperAdmin, validated(Joi.object({ ...discountBody, percent: discountBody.percent.required() })), async (req, res, next) => {
+  try { ok(res, { discount: await saveDiscount(req, new RegionDiscount(), true) }, {}, 201); } catch (e) { next(e); }
+});
+router.patch('/region-discounts/:id', requireSuperAdmin, validated(Joi.object(discountBody)), async (req, res, next) => {
+  try {
+    const doc = await RegionDiscount.findById(views.oid(req.params.id));
+    if (!doc) throw new AppError('NOT_FOUND', 'Endirim tapılmadı', 404);
+    ok(res, { discount: await saveDiscount(req, doc, false) });
+  } catch (e) { next(e); }
+});
+router.delete('/region-discounts/:id', requireSuperAdmin, async (req, res, next) => {
+  try {
+    const doc = await RegionDiscount.findByIdAndDelete(views.oid(req.params.id));
+    if (!doc) throw new AppError('NOT_FOUND', 'Endirim tapılmadı', 404);
+    require('../services/pricing.service').invalidateDiscountCache();
+    await audit(req, 'DISCOUNT_DELETE', 'RegionDiscount', doc._id, doc.toObject(), null);
+    ok(res, { deleted: true });
+  } catch (e) { next(e); }
+});
+
 router.get('/promo-codes', requireSuperAdmin, async (req, res, next) => {
   try {
     ok(res, { promos: await PromoCode.find() });
@@ -1197,6 +1248,7 @@ router.get('/promo-codes', requireSuperAdmin, async (req, res, next) => {
 
 router.post('/promo-codes', requireSuperAdmin, async (req, res, next) => {
   try {
+    if (req.body.cityIds !== undefined) req.body.cityIds = await checkCities(req.body.cityIds);
     const promo = await PromoCode.create({ ...req.body, code: String(req.body.code).toUpperCase() });
     await audit(req, 'PROMO_CREATE', 'PromoCode', promo._id, null, promo.toObject());
     ok(res, { promo }, {}, 201);
@@ -1209,6 +1261,7 @@ router.patch('/promo-codes/:id', requireSuperAdmin, async (req, res, next) => {
     if (!old) throw new AppError('NOT_FOUND', 'Promo kod tapılmadı', 404);
     // Yalnız adi sahələr ($-operatorlar və istifadə sayğacı dəyişdirilə bilməz)
     const patch = Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => !k.startsWith('$') && !['_id', 'usedCount'].includes(k)));
+    if (patch.cityIds !== undefined) patch.cityIds = await checkCities(patch.cityIds);
     if (patch.code !== undefined) patch.code = String(patch.code).toUpperCase();
     const promo = await PromoCode.findByIdAndUpdate(old._id, { $set: patch }, { new: true, runValidators: true });
     await audit(req, 'PROMO_UPDATE', 'PromoCode', promo._id, old.toObject(), promo.toObject());

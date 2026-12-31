@@ -21,13 +21,16 @@ function computeDiscount(promo, priceMinor) {
   return 0;
 }
 
-async function validateAndQuote(code, customerId, priceMinor, userId) {
+async function validateAndQuote(code, customerId, priceMinor, userId, cityId = null) {
   if (!code) return { promo: null, discountMinor: 0 };
   const promo = await PromoCode.findOne({ code: String(code).toUpperCase() });
   if (!promo || !promo.active) throw new AppError('PROMO_INVALID', 'Promo code is invalid', 400);
   const now = new Date();
   if (promo.startDate && now < promo.startDate) throw new AppError('PROMO_NOT_STARTED', 'Promo not started', 400);
   if (promo.endDate && now > promo.endDate) throw new AppError('PROMO_EXPIRED', 'Promo expired', 400);
+  if (promo.cityIds && promo.cityIds.length && !promo.cityIds.some((c) => cityId && String(c) === String(cityId))) {
+    throw new AppError('PROMO_NOT_ELIGIBLE', 'Bu promo kod bu bölgədə keçərli deyil', 400);
+  }
   if (promo.minimumOrderAmount && priceMinor < promo.minimumOrderAmount) {
     throw new AppError('PROMO_MIN_AMOUNT', 'Order amount below promo minimum', 400);
   }
