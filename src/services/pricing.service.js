@@ -297,8 +297,9 @@ async function calculateTripPrice({
   const afterRegion = region ? Math.min(full, roundDiscounted(full * (1 - Math.min(90, Number(region.percent)) / 100))) : surged;
   const regionMinor = region ? full - afterRegion : 0;
   const promoMinor = Math.min(promoDiscountMinor || 0, afterRegion);
-  const discount = regionMinor + promoMinor;
   const finalPriceMinor = (region ? roundDiscounted : roundPrice)(Math.max(0, afterRegion - promoMinor));
+  // Göstərilən endirim = tam qiymət − ödənilən (yuvarlaqlaşdırma fərqi qəbzdə 1 qəpik kimi qalmasın)
+  const discount = regionMinor + promoMinor > 0 ? Math.max(0, full - finalPriceMinor) : 0;
   const promoPaid = Math.max(0, full - regionMinor - finalPriceMinor);
   const platformDiscountMinor = (region && region.payer !== 'driver' ? regionMinor : 0)
     + (promoMinor > 0 && promoPayer === 'platform' ? promoPaid : 0);

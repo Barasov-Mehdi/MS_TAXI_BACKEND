@@ -1294,7 +1294,7 @@ router.get('/wallet', async (req, res) => {
 
 router.get('/wallet/transactions', async (req, res, next) => {
   try {
-    const txs = await WalletTransaction.find({ driverId: req.driver._id }).sort({ createdAt: -1 }).limit(100);
+    const txs = await WalletTransaction.find({ driverId: req.driver._id }).sort({ createdAt: -1 }).limit(100).select('-idempotencyKey').lean(); // daxili açar ("discount:…") sürücüyə getmir
     ok(res, { transactions: txs });
   } catch (e) { next(e); }
 });
