@@ -61,4 +61,19 @@ function publicOrder(doc, extra = {}) {
   return { ...out, ...extra };
 }
 
-module.exports = { publicOrder, withTripPin };
+/**
+ * Sürücüyə gedən sifariş: yalnız yekun qiymət. Endirim / promo kod olduğu göstərilmir
+ * (endirimsiz hissələr də çıxarılır, yoxsa cəmdən endirim hesablana bilər).
+ */
+const DRIVER_SNAPSHOT_PICK = ['finalPriceMinor', 'vehicleType', 'waitingFareMinor', 'cancellationDebtMinor'];
+function driverOrder(doc) {
+  const o = plain(doc);
+  if (!o) return o;
+  const { promoCode, pricingSnapshot, ...rest } = o; // eslint-disable-line no-unused-vars
+  if (!pricingSnapshot) return rest;
+  const snap = {};
+  for (const k of DRIVER_SNAPSHOT_PICK) if (pricingSnapshot[k] !== undefined) snap[k] = pricingSnapshot[k];
+  return { ...rest, pricingSnapshot: snap };
+}
+
+module.exports = { publicOrder, withTripPin, driverOrder };

@@ -339,8 +339,9 @@ router.post('/orders/quote', quoteLimiter, async (req, res, next) => {
           const r = await promoService.validateAndQuote(code, req.customer._id, quotes[t].priceMinor, req.user._id, region ? region.id : null);
           const original = quotes[t].priceMinor;
           const before = quotes[t].originalPriceMinor ?? original; // bölgə endirimindən əvvəlki tam qiymət
-          // Sifariş yaradılanda olduğu kimi: endirimdən sonra 10 qəpiyə yuvarlanır (qiymətlər üst-üstə düşsün)
-          const finalMinor = pricingService.roundPrice(original - Math.min(r.discountMinor || 0, original));
+          // Sifariş yaradılanda olduğu kimi: endirimdən sonra eyni qayda ilə yuvarlanır (qiymətlər üst-üstə düşsün)
+          const round = quotes[t].regionDiscountPercent ? pricingService.roundDiscounted : pricingService.roundPrice;
+          const finalMinor = round(original - Math.min(r.discountMinor || 0, original));
           quotes[t].originalPriceMinor = before;
           quotes[t].discountMinor = Math.max(0, before - finalMinor);
           quotes[t].priceMinor = finalMinor;

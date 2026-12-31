@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Joi = require('joi');
 const { authenticate, requireRoles } = require('../middleware/auth');
 const { ok, AppError } = require('../utils/errors');
+const { driverOrder } = require('../utils/publicOrder');
 const { getSettings } = require('../services/settings.service');
 const { radiusLimits } = require('../utils/driverRadius');
 const orderService = require('../services/order.service');
@@ -108,7 +109,7 @@ async function withCustomers(input) {
   const ratingById = new Map(customers.map((c) => [String(c._id), c.ratingCount ? { avg: Math.round(c.ratingAvg * 10) / 10, count: c.ratingCount } : null]));
   const out = list.map((o) => {
     if (!o) return o;
-    const obj = typeof o.toObject === 'function' ? o.toObject() : o;
+    const obj = driverOrder(o); // endirim / promo sürücüyə göstərilmir
     const u = byId.get(String(o.customerId));
     const name = [u?.firstName, u?.lastName].filter(Boolean).join(' ').trim() || u?.username || '';
     // Sifariş başqası üçün verilibsə sürücü həmin şəxsin adı/nömrəsi ilə əlaqə saxlayır.
@@ -1267,7 +1268,7 @@ router.post('/orders/:id/cancel', async (req, res, next) => {
   try {
     const order = await Order.findOne({ _id: req.params.id, driverId: req.driver._id });
     if (!order) throw new AppError('ORDER_NOT_FOUND', 'Order not found', 404);
-    ok(res, { order: await orderService.cancelOrder({ order, user: req.user, role: 'DRIVER', reason: req.body.reason }) });
+    ok(res, { order: driverOrder(await orderService.cancelOrder({ order, user: req.user, role: 'DRIVER', reason: req.body.reason })) });
   } catch (e) { next(e); }
 });
 

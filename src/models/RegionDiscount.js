@@ -10,7 +10,7 @@ const schema = new mongoose.Schema({
   percent: { type: Number, required: true, min: 1, max: 90 },
   cityIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'City' }],
   vehicleTypes: [{ type: String, enum: ['basic', 'premium'] }],
-  payer: { type: String, enum: ['platform', 'driver'], default: 'platform' },
+  payer: { type: String, enum: ['platform', 'driver'], default: 'driver' },
   startDate: { type: Date, default: null },
   endDate: { type: Date, default: null },
   active: { type: Boolean, default: true, index: true },

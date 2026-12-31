@@ -124,7 +124,7 @@ async function applyTripCommission(driverId, order, session) {
       referenceType: 'ORDER',
       referenceId: order._id,
       idempotencyKey: `discount:${order._id}`,
-      note: 'Endirim kompensasiyası: fərqi Baras ödəyir',
+      note: 'Baras əlavə ödənişi',
       session,
     });
   }

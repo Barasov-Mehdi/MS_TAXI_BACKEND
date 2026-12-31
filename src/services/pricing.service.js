@@ -221,9 +221,13 @@ function roundStep() {
   return Number.isFinite(n) && n >= 1 ? n : 10;
 }
 
-function roundPrice(minor) {
+/** Bölgə endirimi olan qiymət 5 qəpiyə yuvarlanır: 1.00 ₼-də 5% də görünsün (10 qəpiyə yuvarlananda itirdi). */
+function roundDiscounted(minor) {
+  return roundPrice(minor, Math.min(5, roundStep()));
+}
+
+function roundPrice(minor, step = roundStep()) {
   const v = Math.max(0, Math.round(Number(minor) || 0));
-  const step = roundStep();
   if (step <= 1 || v === 0) return v;
   // Pulsuz olmayan gediş 0-a yuvarlanmasın
   return Math.max(step, Math.round(v / step) * step);
@@ -288,13 +292,13 @@ async function calculateTripPrice({
   const surged = applyBounds(raw, rule, demand);
   const found = regionDiscount === undefined ? await regionDiscountFor(vehicleType, cityId) : regionDiscount;
   const region = found && Number(found.percent) > 0 ? found : null;
-  // Əvvəl bölgə endirimi (tam qiymətin faizi, 10 qəpiyə yuvarlanır), sonra promo kod qalan məbləğdən
+  // Əvvəl bölgə endirimi (tam qiymətin faizi, 5 qəpiyə yuvarlanır), sonra promo kod qalan məbləğdən
   const full = roundPrice(surged);
-  const afterRegion = region ? Math.min(full, roundPrice(full * (1 - Math.min(90, Number(region.percent)) / 100))) : surged;
+  const afterRegion = region ? Math.min(full, roundDiscounted(full * (1 - Math.min(90, Number(region.percent)) / 100))) : surged;
   const regionMinor = region ? full - afterRegion : 0;
   const promoMinor = Math.min(promoDiscountMinor || 0, afterRegion);
   const discount = regionMinor + promoMinor;
-  const finalPriceMinor = roundPrice(Math.max(0, afterRegion - promoMinor));
+  const finalPriceMinor = (region ? roundDiscounted : roundPrice)(Math.max(0, afterRegion - promoMinor));
   const promoPaid = Math.max(0, full - regionMinor - finalPriceMinor);
   const platformDiscountMinor = (region && region.payer !== 'driver' ? regionMinor : 0)
     + (promoMinor > 0 && promoPayer === 'platform' ? promoPaid : 0);
@@ -321,6 +325,7 @@ module.exports = {
   auditPricingConfig,
   calculateTripPrice,
   roundPrice,
+  roundDiscounted,
   getActiveRule,
   invalidateRuleCache,
   invalidateDiscountCache,

@@ -85,3 +85,17 @@ describe('sürücünün balansı: 5.00 səfər, 10% endirim, 10% komissiya', () 
     expect(r.commissionMinor).toBe(45);
   });
 });
+test('5% ən qısa yolda da görünür: endirimli qiymət 5 qəpiyə yuvarlanır', async () => {
+  mockState.discounts = [D(5)];
+  expect((await quote({ distanceMeters: 1000 })).finalPriceMinor).toBe(95);
+  expect((await quote({ distanceMeters: 3500 })).finalPriceMinor).toBe(335);
+  expect((await quote({ distanceMeters: 20000 })).finalPriceMinor).toBe(1900);
+  mockState.discounts = [];
+  expect((await quote({ distanceMeters: 1040 })).finalPriceMinor).toBe(100);
+});
+test('sürücüyə gedən sifarişdə yalnız yekun qiymət var, endirim və promo yoxdur', () => {
+  const { driverOrder } = require('../src/utils/publicOrder');
+  const o = driverOrder({ _id: 'o', status: 'COMPLETED', promoCode: 'ZAQ10', pricingSnapshot: {
+    finalPriceMinor: 280, vehicleType: 'basic', discountMinor: 70, distanceFareMinor: 350, platformDiscountMinor: 70, regionDiscount: { percent: 20 }, initialFinalPriceMinor: 280, waitingFareMinor: 0 } });
+  expect(o).toEqual({ _id: 'o', status: 'COMPLETED', pricingSnapshot: { finalPriceMinor: 280, vehicleType: 'basic', waitingFareMinor: 0 } });
+});
