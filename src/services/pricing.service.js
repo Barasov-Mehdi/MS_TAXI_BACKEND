@@ -221,9 +221,15 @@ function roundStep() {
   return Number.isFinite(n) && n >= 1 ? n : 10;
 }
 
-/** Bölgə endirimi olan qiymət 5 qəpiyə yuvarlanır: 1.00 ₼-də 5% də görünsün (10 qəpiyə yuvarlananda itirdi). */
+/**
+ * Bölgə endirimi olan qiymət də 0 ilə bitir, müştərinin xeyrinə AŞAĞI yuvarlanır: 2.45 → 2.40, 0.95 → 0.90.
+ * (Ən yaxına yuvarlansaydı 1.00 ₼-də 5% itərdi: 0.95 → 1.00.)
+ */
 function roundDiscounted(minor) {
-  return roundPrice(minor, Math.min(5, roundStep()));
+  const step = roundStep();
+  const v = Math.max(0, Math.round(Number(minor) || 0));
+  if (step <= 1 || v === 0) return v;
+  return Math.max(step, Math.floor(v / step) * step);
 }
 
 function roundPrice(minor, step = roundStep()) {
@@ -292,7 +298,7 @@ async function calculateTripPrice({
   const surged = applyBounds(raw, rule, demand);
   const found = regionDiscount === undefined ? await regionDiscountFor(vehicleType, cityId) : regionDiscount;
   const region = found && Number(found.percent) > 0 ? found : null;
-  // Əvvəl bölgə endirimi (tam qiymətin faizi, 5 qəpiyə yuvarlanır), sonra promo kod qalan məbləğdən
+  // Əvvəl bölgə endirimi (tam qiymətin faizi, 10 qəpiyə aşağı yuvarlanır), sonra promo kod qalan məbləğdən
   const full = roundPrice(surged);
   const afterRegion = region ? Math.min(full, roundDiscounted(full * (1 - Math.min(90, Number(region.percent)) / 100))) : surged;
   const regionMinor = region ? full - afterRegion : 0;
