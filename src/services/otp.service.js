@@ -15,6 +15,19 @@ function keyFor(phone, purpose) {
   return !purpose || purpose === 'login' ? phone : `${purpose}:${phone}`;
 }
 
+const last9 = (v) => String(v || '').replace(/\D/g, '').slice(-9);
+/**
+ * Apple / Google yoxlayıcısı üçün TƏK nömrə və sabit kod (onların Azərbaycan nömrəsi yoxdur, SMS ala bilmir).
+ * Yalnız hər iki dəyişən yazılanda işləyir: REVIEW_PHONE, REVIEW_CODE (6 rəqəm). Yalnız sərnişin girişi üçün;
+ * cəhd və vaxt limitləri adi koddakı kimidir. Yoxlama bitəndə dəyişənləri silin.
+ */
+function reviewCode(phone, purpose) {
+  const code = String(process.env.REVIEW_CODE || '').trim();
+  const allowed = last9(process.env.REVIEW_PHONE);
+  if ((purpose || 'login') !== 'login' || !/^\d{6}$/.test(code) || allowed.length !== 9) return null;
+  return last9(phone) === allowed ? code : null;
+}
+
 function hashCode(phone, code, purpose) {
   return crypto.createHmac('sha256', config.otp.secret).update(`${keyFor(phone, purpose)}:${code}`).digest('hex');
 }
@@ -42,7 +55,8 @@ async function requestOtp(phone, purpose = 'login') {
   const key = keyFor(phone, purpose);
   const now = new Date();
   const cooldownMs = config.otp.resendCooldownSec * 1000;
-  const code = generateCode();
+  const fixed = reviewCode(phone, purpose);
+  const code = fixed || generateCode();
   const fields = {
     codeHash: hashCode(phone, code, purpose),
     expiresAt: new Date(now.getTime() + config.otp.ttlSec * 1000),
@@ -110,6 +124,8 @@ async function requestOtp(phone, purpose = 'login') {
     if (!updated) throw cooldownError(config.otp.resendCooldownSec);
     docId = updated._id;
   }
+
+  if (fixed) return {}; // yoxlayıcı nömrəsi: SMS göndərilmir
 
   try {
     const result = await sendOtpSms(phone, code, purpose);

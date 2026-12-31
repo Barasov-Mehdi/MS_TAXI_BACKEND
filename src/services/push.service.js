@@ -383,6 +383,25 @@ function customerAndroidNotification(type, tag, data, appBuild) {
   };
 }
 
+/**
+ * iPhone hissəsi (APNs). Android telefonlar bunu nəzərə almır, ona görə hər mesaja əlavə olunur.
+ * Səslər iOS tətbiqində ios/mstaxi/Sounds/snd_*.wav — Android-lə eyni adlar.
+ */
+function customerApns(type, tag, data, ttlMs) {
+  // iOS tətbiqi v2 səsləri ilə başlayıb: köhnə (c_*) görünüşü yoxdur
+  const st = customerStyle(type, data, CUSTOMER_SOUND_V2_MIN_BUILD);
+  const id = tag ? String(tag).slice(0, 64) : ''; // Apple limiti: 64 bayt (teqlər latın hərfli)
+  return {
+    headers: {
+      'apns-priority': '10',
+      'apns-push-type': 'alert',
+      'apns-expiration': String(Math.floor((Date.now() + Math.max(1000, ttlMs)) / 1000)),
+      ...(id ? { 'apns-collapse-id': id } : {}),
+    },
+    payload: { aps: { sound: `${st.sound}.wav`, ...(id ? { threadId: id } : {}) } },
+  };
+}
+
 /** Sərnişin üçün FCM mesajı (tək və kütləvi göndəriş üçün eyni format). */
 function buildCustomerMessage(token, { title, body, type, data = {}, tag, ttlMs = 30 * 60 * 1000, imageUrl, appVersionCode }) {
   const payload = { type: str(type) };
@@ -396,6 +415,7 @@ function buildCustomerMessage(token, { title, body, type, data = {}, tag, ttlMs 
       ttl: Math.max(1000, ttlMs),
       notification: customerAndroidNotification(type, tag, data, appVersionCode),
     },
+    apns: customerApns(type, tag, data, ttlMs),
   };
 }
 

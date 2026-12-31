@@ -26,6 +26,9 @@ function requireIntegrity() {
   return async (req, res, next) => {
     const m = integrity.mode();
     if (m === 'off') return next();
+    // iPhone-da Play Integrity yoxdur. "ios" başlığını skript də yaza bilər, ona görə icazə ayrıca açılır
+    // (IOS_SMS_ALLOW=true, iOS tətbiqi yayımlananda). Nömrə / IP üzrə SMS limitləri həmişə işləyir.
+    if (!req.get('x-integrity-token') && req.get('x-app-platform') === 'ios' && process.env.IOS_SMS_ALLOW === 'true') return next();
     try {
       const result = await integrity.verify({
         token: req.get('x-integrity-token') || '',
@@ -40,7 +43,9 @@ function requireIntegrity() {
       if (result.infra && integrity.failOpen()) return next();
       return next(new AppError(
         'INTEGRITY_FAILED',
-        'Tətbiqi Google Play-dən yükləyin (və ya yeniləyin) və yenidən cəhd edin.',
+        req.get('x-app-platform') === 'ios'
+          ? 'Tətbiqi App Store-dan yeniləyin və yenidən cəhd edin.'
+          : 'Tətbiqi Google Play-dən yükləyin (və ya yeniləyin) və yenidən cəhd edin.',
         403,
         { reason: result.reason }
       ));
