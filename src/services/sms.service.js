@@ -8,9 +8,11 @@ const requestContext = require('../utils/requestContext');
  * 1sms.az OTP API: POST /api/v1/sms/otp
  * Header: X-API-Key, X-Idempotency-Key. Body: { to, text, senderName }
  */
-async function sendOtpSms(phone, code, purpose = 'login') {
-  const label = purpose === 'reset' ? 'parol sıfırlama kodunuz' : purpose === 'delete' ? 'hesabı silmə kodunuz' : 'təsdiq kodunuz';
-  const text = `Baras: ${label} ${code}. Kodu heç kimlə paylaşmayın.`;
+async function sendOtpSms(phone, code) {
+  // 1sms.az yalnız TƏSDİQLƏNMİŞ şablonu qəbul edir (fərq ən çox 6 simvol, yəni kodun özü). "parol sıfırlama kodunuz" kimi
+  // başqa mətn 403 limited_sms_template_mismatch qaytarırdı və SMS getmirdi. Ona görə bütün kodlar eyni mətnlə gedir.
+  // Mətni dəyişməzdən əvvəl yeni şablonu 1sms.az-da təsdiqlətdirin.
+  const text = `Baras: təsdiq kodunuz ${code}. Kodu heç kimlə paylaşmayın.`;
 
   if (!config.sms.apiKey) {
     if (config.env === 'production') {
