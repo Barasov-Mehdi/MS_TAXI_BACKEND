@@ -302,32 +302,35 @@ async function resendVerification(userId) {
 }
 
 /**
- * Şifrə sıfırlama: kod SMS ilə gedir. Nömrənin mövcud olub-olmaması cavabdan bilinmir
- * (həmişə { sent: true }). Parol yalnız sürücü/admin hesablarında var.
+ * Şifrə sıfırlama: kod SMS ilə gedir. Parol yalnız sürücü/admin hesablarında var.
+ * Kod getməyibsə səbəb istifadəçiyə qaytarılır (əvvəl həmişə { sent: true } idi: sürücü heç vaxt gəlməyəcək SMS-i gözləyirdi).
+ * Kodlar sürücü tətbiqində onsuz da tərcümə olunub, yeni tətbiq versiyası tələb olunmur.
  */
 async function requestPasswordReset(phoneInput) {
   const user = await findUserByPhone(phoneInput);
-  if (!user || !user.isActive || !user.passwordHash || user.role === 'CUSTOMER') {
-    // Cavab eyni qalır (nömrə yoxlanışının qarşısı), amma səbəb serverin logunda görünür.
-    const reason = !user ? 'nömrə tapılmadı' : !user.isActive ? 'hesab deaktivdir'
-      : user.role === 'CUSTOMER' ? 'sərnişin hesabıdır (parolu yoxdur)' : 'parolu yoxdur';
+  const refuse = (reason, code, message, status) => {
     console.warn(`[auth] şifrə sıfırlama SMS-i göndərilmədi: ${reason} (...${String(phoneInput).slice(-4)})`);
-    return { sent: true };
+    return new AppError(code, message, status);
+  };
+  if (!user) throw refuse('nömrə tapılmadı', 'USER_NOT_FOUND', 'Bu nömrə ilə hesab tapılmadı', 404);
+  if (user.role === 'CUSTOMER') {
+    throw refuse('sərnişin hesabıdır (parolu yoxdur)', 'PROFILE_NOT_FOUND', 'Bu nömrə ilə sürücü hesabı yoxdur', 404);
   }
+  if (!user.isActive) throw refuse('hesab deaktivdir', 'USER_DISABLED', 'Hesab deaktiv edilib', 403);
+  // Parolu olmayan sürücü/admin hesabı da kod ala bilər: nömrə SMS ilə təsdiqlənir və yeni parol təyin olunur
   try {
     const result = await otpService.requestOtp(user.phone, 'reset');
     return { sent: true, ...result }; // devCode yalnız SMS açarı olmayan inkişaf mühitində gəlir
   } catch (e) {
-    if (e && ['OTP_COOLDOWN', 'OTP_LIMIT'].includes(e.code)) return { sent: true };
     console.error('[auth] sıfırlama SMS-i göndərilmədi:', e && e.code ? e.code : e.message);
-    return { sent: true };
+    throw e;
   }
 }
 
 async function resetPassword({ phone: phoneInput, code, password, ip }) {
   const invalid = () => new AppError('INVALID_CODE', 'Kod səhvdir və ya vaxtı bitib', 400);
   const user = await findUserByPhone(phoneInput);
-  if (!user || !user.isActive || !user.passwordHash || user.role === 'CUSTOMER') throw invalid();
+  if (!user || !user.isActive || user.role === 'CUSTOMER') throw invalid();
   await otpService.verifyOtp(user.phone, String(code), 'reset');
   user.passwordHash = await User.hashPassword(password);
   user.passwordResetCode = null;
